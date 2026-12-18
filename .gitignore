@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime telemetry databases, logs, and exported snapshots (contain project/user data)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.jsonl
+report.html
+*-report.html
+logs/
+repos/
+
+# OS & editor
+.DS_Store
+.env
+.vscode/
+.idea/

@@ -1,0 +1,1120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Overleaf Collaborator Telemetry</title>
+  <!--STATIC_DATA_PLACEHOLDER-->
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-elev: #121932;
+      --bg-card: rgba(20, 28, 54, 0.82);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.32);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --accent: #38bdf8;
+      --indigo: #818cf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, rgba(56, 189, 248, 0.12), transparent 60%),
+        radial-gradient(900px 500px at 90% 0%, rgba(129, 140, 248, 0.12), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    .wrap {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 22px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #10b981, #38bdf8);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: #04131a;
+      font-size: 18px;
+      box-shadow: 0 8px 24px rgba(16, 185, 129, 0.25);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .submeta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .submeta a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .submeta a:hover { text-decoration: underline; }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .segmented {
+      display: inline-flex;
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+    }
+    .segmented button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .segmented button.active {
+      background: rgba(56, 189, 248, 0.2);
+      color: #e0f2fe;
+    }
+    .segmented button:hover:not(.active) { color: var(--text); }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .btn:hover { border-color: var(--border-strong); background: rgba(30, 41, 75, 0.9); }
+    .btn.active { border-color: rgba(52, 211, 153, 0.5); color: var(--green); }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--dim);
+    }
+    .dot.online {
+      background: var(--green);
+      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65);
+      animation: pulse 2s infinite;
+    }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--rose); }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65); }
+      70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      backdrop-filter: blur(10px);
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kpi-val {
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin: 8px 0 4px;
+      line-height: 1.1;
+    }
+    .kpi-val.small { font-size: 18px; font-family: var(--mono); word-break: break-all; }
+    .kpi-sub { font-size: 12px; color: var(--dim); }
+
+    /* Section Titles */
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .sec-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.7);
+      color: var(--muted);
+    }
+    .pill.green { color: var(--green); border-color: rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.12); }
+    .pill.blue { color: var(--accent); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); }
+    .pill.indigo { color: var(--indigo); border-color: rgba(129, 140, 248, 0.35); background: rgba(129, 140, 248, 0.12); }
+    .pill.amber { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.12); }
+    .pill.rose { color: var(--rose); border-color: rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.12); }
+
+    /* Members */
+    .members-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .member-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .member-card:hover {
+      border-color: rgba(56, 189, 248, 0.45);
+      transform: translateY(-1px);
+    }
+    .member-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.4), 0 10px 28px rgba(56, 189, 248, 0.12);
+    }
+    .m-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      color: #0b1020;
+      flex-shrink: 0;
+    }
+    .m-name { font-weight: 700; font-size: 14px; line-height: 1.2; }
+    .m-sub { font-size: 11px; color: var(--dim); font-family: var(--mono); margin-top: 2px; }
+    .m-meta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .m-meta strong { color: var(--text); font-weight: 600; }
+    .mono { font-family: var(--mono); }
+
+    /* Charts Layout */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 980px) {
+      .two-col { grid-template-columns: 1fr; }
+    }
+
+    /* Timeline SVG */
+    .chart-box { position: relative; width: 100%; height: 220px; }
+    .chart-svg { width: 100%; height: 100%; overflow: visible; }
+    .tooltip {
+      position: fixed;
+      pointer-events: none;
+      background: #0f172a;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transition: opacity 0.1s;
+      z-index: 999;
+      white-space: nowrap;
+    }
+
+    /* 7x24 Heatmap */
+    .heatmap-wrap {
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .heatmap-grid {
+      display: grid;
+      grid-template-columns: 36px repeat(24, minmax(14px, 1fr));
+      gap: 3px;
+      align-items: center;
+      min-width: 440px;
+    }
+    .hm-day {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: right;
+      padding-right: 6px;
+    }
+    .hm-hour {
+      font-size: 10px;
+      color: var(--dim);
+      text-align: center;
+      font-family: var(--mono);
+    }
+    .hm-cell {
+      aspect-ratio: 1;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.08);
+      transition: transform 0.1s;
+    }
+    .hm-cell:hover { transform: scale(1.22); outline: 1px solid rgba(255,255,255,0.5); }
+
+    /* Files list */
+    .file-row {
+      display: grid;
+      grid-template-columns: minmax(140px, 1.3fr) 2fr auto;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 0;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+      font-size: 13px;
+    }
+    .file-row:last-child { border-bottom: 0; }
+    .bar-bg {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+    }
+    .contrib-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 980px) {
+      .contrib-grid { grid-template-columns: 1fr; }
+    }
+    .diff-add { color: var(--green); font-family: var(--mono); font-weight: 600; }
+    .diff-del { color: var(--rose); font-family: var(--mono); font-weight: 600; }
+    .owner-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+
+    /* Events Table */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .search-input {
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 6px 11px;
+      font-size: 12px;
+      min-width: 210px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); }
+
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 460px;
+      overflow-y: auto;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: #10172d;
+      color: var(--muted);
+      font-weight: 600;
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      z-index: 2;
+    }
+    tbody td {
+      padding: 9px 12px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+      vertical-align: middle;
+    }
+    tbody tr:hover { background: rgba(56, 189, 248, 0.05); }
+    .empty {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--dim);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">OL</div>
+        <div>
+          <h1>Overleaf 协作成员实时看板</h1>
+          <div class="submeta" id="submeta">正在加载 SQLite 数据...</div>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="segmented" id="range-switcher">
+          <button data-range="1h">1h</button>
+          <button data-range="6h">6h</button>
+          <button data-range="24h" class="active">24h</button>
+          <button data-range="7d">7d</button>
+          <button data-range="30d">30d</button>
+          <button data-range="all">All</button>
+        </div>
+        <button class="btn active" id="auto-btn" title="每 5 秒自动刷新">
+          <span class="dot online" id="auto-dot"></span>
+          <span id="auto-label">自动刷新 5s</span>
+        </button>
+        <button class="btn" id="refresh-btn">立即刷新</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" id="kpi-grid"></section>
+
+    <section style="margin-bottom: 20px;">
+      <div class="sec-head">
+        <h2 class="sec-title">
+          协作成员状态
+          <span class="pill" id="member-filter-hint">点击成员卡片可筛选全局视图</span>
+        </h2>
+        <button class="btn" id="clear-member-btn" style="display:none;">清除成员筛选</button>
+      </div>
+      <div class="members-grid" id="members-grid"></div>
+    </section>
+
+    <section class="two-col">
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">活跃时间线（本地时区）</h2>
+          <div style="display:flex;gap:8px;">
+            <span class="pill blue">Presence</span>
+            <span class="pill indigo">Cursor</span>
+          </div>
+        </div>
+        <div class="chart-box" id="timeline-box"></div>
+      </div>
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">7 × 24 写作节律热力图</h2>
+          <span class="pill" id="peak-hour-pill">峰值时段 --</span>
+        </div>
+        <div class="heatmap-wrap" id="heatmap-box"></div>
+      </div>
+    </section>
+
+    <section class="card" style="margin-bottom: 20px;" id="contrib-section">
+      <div class="sec-head">
+        <h2 class="sec-title">
+          Git / 历史贡献量化分析
+          <span class="pill blue" id="contrib-source-pill">未同步</span>
+        </h2>
+        <span class="pill" id="contrib-sync-info">运行 git_contributions.py 同步提交记录</span>
+      </div>
+      <div id="contrib-body"></div>
+    </section>
+
+    <section class="card" style="margin-bottom: 20px;">
+      <div class="sec-head">
+        <h2 class="sec-title">实时光标编辑热点</h2>
+        <span class="pill" id="file-count-pill">0 个文件</span>
+      </div>
+      <div id="files-box"></div>
+    </section>
+
+    <section class="card">
+      <div class="sec-head">
+        <h2 class="sec-title">实时事件流</h2>
+        <div class="filter-bar">
+          <div class="segmented" id="kind-switcher">
+            <button data-kind="all" class="active">全部</button>
+            <button data-kind="presence">上下线</button>
+            <button data-kind="cursor">光标</button>
+            <button data-kind="lifecycle">连接状态</button>
+          </div>
+          <input class="search-input" id="search-input" placeholder="搜索成员 / 文件 / 事件..." />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>类型</th>
+              <th>成员</th>
+              <th>详情 / 事件</th>
+              <th>文件与位置</th>
+              <th>来源</th>
+            </tr>
+          </thead>
+          <tbody id="events-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="tooltip" id="tooltip"></div>
+
+  <script>
+    const state = {
+      range: '24h',
+      member: '',
+      kind: 'all',
+      q: '',
+      autoRefresh: !window.__STATIC_DASHBOARD_DATA__,
+      timer: null,
+      data: null,
+    };
+
+    const COLORS = [
+      'linear-gradient(135deg,#34d399,#38bdf8)',
+      'linear-gradient(135deg,#818cf8,#c084fc)',
+      'linear-gradient(135deg,#fbbf24,#fb7185)',
+      'linear-gradient(135deg,#2dd4bf,#a3e635)',
+      'linear-gradient(135deg,#60a5fa,#a78bfa)',
+      'linear-gradient(135deg,#f472b6,#fb923c)',
+    ];
+
+    function hashColor(str) {
+      let h = 0;
+      for (let i = 0; i < (str || '').length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+      return COLORS[h % COLORS.length];
+    }
+
+    function initials(name, id) {
+      if (name && name.trim()) {
+        const parts = name.trim().split(/\s+/);
+        return parts.length >= 2
+          ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+          : name.trim().slice(0, 2).toUpperCase();
+      }
+      return (id || '??').slice(0, 2).toUpperCase();
+    }
+
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      if (isNaN(d)) return iso;
+      return d.toLocaleString('zh-CN', {
+        month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false,
+      });
+    }
+
+    function relTime(iso) {
+      if (!iso) return '未知';
+      const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+      if (sec < 10) return '刚刚';
+      if (sec < 60) return `${sec} 秒前`;
+      const min = Math.floor(sec / 60);
+      if (min < 60) return `${min} 分钟前`;
+      const hr = Math.floor(min / 60);
+      if (hr < 24) return `${hr} 小时前`;
+      return `${Math.floor(hr / 24)} 天前`;
+    }
+
+    const tooltip = document.getElementById('tooltip');
+    function showTip(evt, html) {
+      tooltip.innerHTML = html;
+      tooltip.style.opacity = '1';
+      tooltip.style.left = Math.min(window.innerWidth - 220, evt.clientX + 12) + 'px';
+      tooltip.style.top = Math.max(8, evt.clientY - 38) + 'px';
+    }
+    function hideTip() { tooltip.style.opacity = '0'; }
+
+    async function fetchData() {
+      if (window.__STATIC_DASHBOARD_DATA__) {
+        state.data = window.__STATIC_DASHBOARD_DATA__;
+        render();
+        return;
+      }
+      const params = new URLSearchParams({
+        range: state.range,
+        kind: state.kind,
+        limit: '180',
+      });
+      if (state.member) params.set('member', state.member);
+      if (state.q.trim()) params.set('q', state.q.trim());
+      try {
+        const res = await fetch('/api/dashboard?' + params.toString(), { cache: 'no-store' });
+        state.data = await res.json();
+        render();
+      } catch (err) {
+        document.getElementById('submeta').textContent = '无法连接后端 API: ' + err.message;
+      }
+    }
+
+    function renderMeta(meta) {
+      const stateDot = meta.monitor_state === 'connected' ? 'online'
+        : (meta.monitor_state === 'refreshing' ? 'warn' : 'err');
+      const proj = meta.project_url
+        ? `<a href="${esc(meta.project_url)}" target="_blank" rel="noreferrer">${esc(meta.project_url.replace('https://www.overleaf.com/project/', 'Project '))}</a>`
+        : '未检测到项目链接';
+      const modeTag = window.__STATIC_DASHBOARD_DATA__ ? '<span class="pill amber">静态快照</span>' : '';
+      document.getElementById('submeta').innerHTML = `
+        <span class="pill"><span class="dot ${stateDot}"></span>${esc(meta.monitor_state || 'unknown')}</span>
+        ${modeTag}
+        <span>${proj}</span>
+        <span>DB: <span class="mono">${esc(meta.db_path)}</span></span>
+        <span>总记录: <strong>${meta.total_events ?? 0}</strong></span>
+        <span>更新于 ${fmtTime(meta.generated_at)}</span>
+      `;
+    }
+
+    function renderKPIs(kpis, timestamps) {
+      const hourCounts = new Array(24).fill(0);
+      for (const item of timestamps || []) {
+        const d = new Date(item.ts);
+        if (!isNaN(d)) hourCounts[d.getHours()]++;
+      }
+      let peakHour = -1, peakVal = 0;
+      hourCounts.forEach((v, h) => { if (v > peakVal) { peakVal = v; peakHour = h; } });
+      const peakStr = peakVal > 0 ? `${String(peakHour).padStart(2,'0')}:00 (${peakVal} 次)` : '暂无数据';
+      document.getElementById('peak-hour-pill').textContent = '峰值时段 ' + peakStr;
+
+      document.getElementById('kpi-grid').innerHTML = `
+        <div class="card">
+          <div class="kpi-label">当前在线成员 <span class="dot ${kpis.online_members > 0 ? 'online' : ''}"></span></div>
+          <div class="kpi-val" style="color:var(--green)">${kpis.online_members}</div>
+          <div class="kpi-sub">活跃标签页 / 会话：${kpis.active_tabs}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">已记录协作成员</div>
+          <div class="kpi-val">${kpis.total_members}</div>
+          <div class="kpi-sub">跨会话自动归并同一用户</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">范围内活动事件</div>
+          <div class="kpi-val" style="color:var(--accent)">${kpis.presence_events + kpis.cursor_events}</div>
+          <div class="kpi-sub">Presence ${kpis.presence_events} · Cursor ${kpis.cursor_events}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">最活跃文件</div>
+          <div class="kpi-val small">${esc(kpis.top_file || '暂无')}</div>
+          <div class="kpi-sub">峰值活跃时段：${peakStr}</div>
+        </div>
+      `;
+    }
+
+    function renderMembers(members) {
+      const box = document.getElementById('members-grid');
+      const clearBtn = document.getElementById('clear-member-btn');
+      clearBtn.style.display = state.member ? 'inline-flex' : 'none';
+      if (!members.length) {
+        box.innerHTML = `<div class="card empty" style="grid-column:1/-1">暂无成员记录。启动监控脚本打开 Overleaf 项目后会自动出现。</div>`;
+        return;
+      }
+      box.innerHTML = members.map(m => {
+        const selected = state.member === m.member_id ? 'selected' : '';
+        const name = m.display_name || `Member ${m.member_id.slice(0, 8)}`;
+        const loc = m.last_file
+          ? `${m.last_file}${m.last_line != null ? ` : L${m.last_line}` : ''}`
+          : '暂无文件位置';
+        return `
+          <div class="member-card ${selected}" data-member="${esc(m.member_id)}">
+            <div class="m-top">
+              <div class="avatar" style="background:${hashColor(m.member_id)}">${esc(initials(m.display_name, m.member_id))}</div>
+              <div style="flex:1;min-width:0;">
+                <div class="m-name">${esc(name)}</div>
+                <div class="m-sub">${esc(m.email || m.member_id)}</div>
+              </div>
+              <span class="pill ${m.is_online ? 'green' : ''}">
+                <span class="dot ${m.is_online ? 'online' : ''}"></span>
+                ${m.is_online ? `在线 (${m.active_clients || 1})` : '离线'}
+              </span>
+            </div>
+            <div class="m-meta">
+              <div>最近活跃<br><strong>${relTime(m.last_seen)}</strong></div>
+              <div>估算活跃时长<br><strong>${m.active_minutes} 分钟</strong></div>
+              <div style="grid-column:1/-1;">
+                当前/最近文件<br>
+                <strong class="mono" style="font-size:11.5px;color:var(--accent)">${esc(loc)}</strong>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      box.querySelectorAll('.member-card').forEach(card => {
+        card.addEventListener('click', () => {
+          const id = card.getAttribute('data-member');
+          state.member = state.member === id ? '' : id;
+          fetchData();
+        });
+      });
+    }
+
+    function renderTimeline(timestamps) {
+      const box = document.getElementById('timeline-box');
+      if (!timestamps || !timestamps.length) {
+        box.innerHTML = '<div class="empty">当前时间范围内暂无活动数据</div>';
+        return;
+      }
+
+      const dates = timestamps.map(x => ({ t: new Date(x.ts).getTime(), kind: x.kind })).filter(x => !isNaN(x.t));
+      const minT = Math.min(...dates.map(d => d.t));
+      const maxT = Math.max(...dates.map(d => d.t));
+      const span = Math.max(maxT - minT, 60 * 60 * 1000);
+      const bucketCount = 24;
+      const bucketMs = span / bucketCount;
+      const buckets = Array.from({ length: bucketCount }, (_, i) => ({
+        start: minT + i * bucketMs,
+        presence: 0,
+        cursor: 0,
+      }));
+      for (const d of dates) {
+        const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((d.t - minT) / bucketMs)));
+        if (d.kind === 'cursor') buckets[idx].cursor++;
+        else buckets[idx].presence++;
+      }
+      const maxTotal = Math.max(1, ...buckets.map(b => b.presence + b.cursor));
+      const W = 640, H = 190, padB = 26, padT = 10;
+      const plotH = H - padB - padT;
+      const barW = (W / bucketCount) * 0.72;
+      const gap = (W / bucketCount) * 0.28;
+
+      let bars = '';
+      let labels = '';
+      buckets.forEach((b, i) => {
+        const x = i * (barW + gap) + gap / 2;
+        const pH = (b.presence / maxTotal) * plotH;
+        const cH = (b.cursor / maxTotal) * plotH;
+        const yP = padT + plotH - pH;
+        const yC = yP - cH;
+        const tLabel = new Date(b.start).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+        const tip = `${tLabel}<br>Presence: <b>${b.presence}</b> · Cursor: <b>${b.cursor}</b>`;
+        bars += `
+          <g class="tl-bar" data-tip="${esc(tip)}">
+            <rect x="${x}" y="${padT}" width="${barW}" height="${plotH}" fill="transparent" />
+            ${pH > 0 ? `<rect x="${x}" y="${yP}" width="${barW}" height="${pH}" rx="3" fill="#38bdf8" opacity="0.88" />` : ''}
+            ${cH > 0 ? `<rect x="${x}" y="${yC}" width="${barW}" height="${cH}" rx="3" fill="#818cf8" opacity="0.92" />` : ''}
+          </g>
+        `;
+        if (i % 4 === 0 || i === bucketCount - 1) {
+          const shortLbl = new Date(b.start).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+          labels += `<text x="${x + barW / 2}" y="${H - 6}" text-anchor="middle" fill="#64748b" font-size="10" font-family="monospace">${shortLbl}</text>`;
+        }
+      });
+
+      box.innerHTML = `
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+          <line x1="0" y1="${padT + plotH}" x2="${W}" y2="${padT + plotH}" stroke="rgba(148,163,184,0.2)" />
+          ${bars}
+          ${labels}
+        </svg>
+      `;
+      box.querySelectorAll('.tl-bar').forEach(el => {
+        el.addEventListener('mousemove', e => showTip(e, el.getAttribute('data-tip')));
+        el.addEventListener('mouseleave', hideTip);
+      });
+    }
+
+    function renderHeatmap(timestamps) {
+      const box = document.getElementById('heatmap-box');
+      const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      const grid = Array.from({ length: 7 }, () => new Array(24).fill(0));
+      let maxV = 0;
+      for (const item of timestamps || []) {
+        const d = new Date(item.ts);
+        if (isNaN(d)) continue;
+        const dayIdx = (d.getDay() + 6) % 7; // Mon=0..Sun=6
+        const hr = d.getHours();
+        grid[dayIdx][hr]++;
+        if (grid[dayIdx][hr] > maxV) maxV = grid[dayIdx][hr];
+      }
+
+      let html = '<div class="heatmap-grid"><div></div>';
+      for (let h = 0; h < 24; h++) {
+        html += `<div class="hm-hour">${h % 3 === 0 ? String(h).padStart(2, '0') : ''}</div>`;
+      }
+      for (let d = 0; d < 7; d++) {
+        html += `<div class="hm-day">${days[d]}</div>`;
+        for (let h = 0; h < 24; h++) {
+          const v = grid[d][h];
+          const ratio = maxV > 0 ? v / maxV : 0;
+          let bg = 'rgba(148,163,184,0.08)';
+          if (v > 0) {
+            const alpha = (0.22 + ratio * 0.78).toFixed(2);
+            bg = `rgba(52, 211, 153, ${alpha})`;
+          }
+          const tip = `${days[d]} ${String(h).padStart(2,'0')}:00 - ${String(h).padStart(2,'0')}:59<br>活跃事件：<b>${v}</b>`;
+          html += `<div class="hm-cell" style="background:${bg}" data-tip="${esc(tip)}"></div>`;
+        }
+      }
+      html += '</div>';
+      box.innerHTML = html;
+      box.querySelectorAll('.hm-cell').forEach(el => {
+        el.addEventListener('mousemove', e => showTip(e, el.getAttribute('data-tip')));
+        el.addEventListener('mouseleave', hideTip);
+      });
+    }
+
+    function renderFiles(files) {
+      const box = document.getElementById('files-box');
+      document.getElementById('file-count-pill').textContent = `${files.length} 个文件`;
+      if (!files.length) {
+        box.innerHTML = '<div class="empty">暂无文件热点数据</div>';
+        return;
+      }
+      const maxC = Math.max(1, ...files.map(f => f.count));
+      box.innerHTML = files.map(f => {
+        const pct = Math.max(4, Math.round((f.count / maxC) * 100));
+        const lines = f.min_line != null
+          ? (f.min_line === f.max_line ? `L${f.min_line}` : `L${f.min_line}–L${f.max_line}`)
+          : '-';
+        return `
+          <div class="file-row">
+            <div class="mono" style="color:var(--accent);overflow:hidden;text-overflow:ellipsis;">${esc(f.file)}</div>
+            <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
+            <div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);">
+              <span class="pill">${f.count} 次</span>
+              <span class="pill mono">${lines}</span>
+              <span>${f.unique_members} 人</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderEvents(events) {
+      const tbody = document.getElementById('events-tbody');
+      if (!events.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">没有匹配的事件记录</td></tr>';
+        return;
+      }
+      tbody.innerHTML = events.map(e => {
+        let badge = `<span class="pill">${esc(e.kind)}</span>`;
+        if (e.kind === 'presence') {
+          badge = e.online === 0
+            ? '<span class="pill rose">OFFLINE</span>'
+            : '<span class="pill green">ONLINE</span>';
+        } else if (e.kind === 'cursor') {
+          badge = '<span class="pill indigo">CURSOR</span>';
+        } else if (e.source === 'lifecycle') {
+          badge = `<span class="pill amber">${esc(e.kind)}</span>`;
+        }
+        const member = e.member_name
+          ? `${esc(e.member_name)} <span class="mono" style="color:var(--dim);font-size:11px">(${esc((e.member_id || '').slice(0, 6))})</span>`
+          : (e.member_id
+              ? `<span class="mono">${esc(e.member_id.slice(0, 10))}</span>`
+              : (e.client_id
+                  ? `<span style="color:var(--dim)">未绑定会话</span> <span class="mono" style="color:var(--dim);font-size:11px">(${esc(e.client_id.slice(0, 6))})</span>`
+                  : '<span style="color:var(--dim)">—</span>'));
+        const detail = e.event || e.state || '—';
+        const loc = e.file
+          ? `<span class="mono" style="color:var(--accent)">${esc(e.file)}</span>${e.line != null ? ` <span class="pill mono">L${e.line}:C${e.col ?? 0}</span>` : ''}`
+          : '<span style="color:var(--dim)">—</span>';
+        return `
+          <tr>
+            <td class="mono" style="white-space:nowrap;color:var(--muted)">${fmtTime(e.timestamp)}</td>
+            <td>${badge}</td>
+            <td>${member}</td>
+            <td class="mono" style="font-size:11.5px;color:var(--muted)">${esc(detail)}</td>
+            <td>${loc}</td>
+            <td class="mono" style="font-size:11px;color:var(--dim)">${esc(e.source)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderContributions(contrib) {
+      const body = document.getElementById('contrib-body');
+      const srcPill = document.getElementById('contrib-source-pill');
+      const syncInfo = document.getElementById('contrib-sync-info');
+      const authors = (contrib && contrib.authors) || [];
+      const files = (contrib && contrib.files) || [];
+      const commits = (contrib && contrib.recent_commits) || [];
+      const lastRun = contrib && contrib.last_run;
+
+      if (lastRun) {
+        srcPill.textContent = lastRun.source === 'git' ? 'Git Repo' : 'Overleaf History';
+        syncInfo.textContent = `最近同步 ${fmtTime(lastRun.synced_at)} · ${lastRun.commits_synced} 条记录`;
+      } else {
+        srcPill.textContent = '未同步';
+        syncInfo.textContent = '运行 git_contributions.py 同步提交记录';
+      }
+
+      if (!authors.length) {
+        body.innerHTML = `<div class="empty">暂无 Git / 历史贡献数据。运行 <span class="mono">python3 git_contributions.py --project-url &lt;URL&gt;</span> 即可拉取并分析各成员贡献。</div>`;
+        return;
+      }
+
+      const hasBlame = authors.some(a => a.surviving_pct !== null && a.surviving_pct !== undefined);
+      const authorRows = authors.map((a, idx) => {
+        const netCls = a.net_lines >= 0 ? 'diff-add' : 'diff-del';
+        const netStr = (a.net_lines >= 0 ? '+' : '') + a.net_lines;
+        const blameCell = hasBlame
+          ? `<td class="mono">${a.surviving_lines} <span style="color:var(--dim)">(${a.surviving_pct ?? 0}%)</span></td>`
+          : '';
+        return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:9px;">
+                <div class="avatar" style="width:28px;height:28px;border-radius:8px;font-size:11px;background:${hashColor(a.author_key)}">${esc(initials(a.author_name, a.author_key))}</div>
+                <div>
+                  <div style="font-weight:600;">${esc(a.author_name)}</div>
+                  <div class="mono" style="font-size:11px;color:var(--dim)">${esc(a.author_email || '')}</div>
+                </div>
+              </div>
+            </td>
+            <td style="min-width:130px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <div class="bar-bg" style="flex:1;"><div class="bar-fill" style="width:${Math.max(4, Math.round(a.contribution_pct))}%"></div></div>
+                <span class="mono" style="font-weight:700;color:var(--accent)">${a.contribution_pct.toFixed(1)}%</span>
+              </div>
+            </td>
+            <td class="mono">${a.commits}</td>
+            <td><span class="diff-add">+${a.lines_added}</span> / <span class="diff-del">-${a.lines_deleted}</span></td>
+            <td class="${netCls}">${netStr}</td>
+            <td class="mono" style="color:var(--muted)">+${a.chars_added}</td>
+            ${blameCell}
+            <td class="mono">${a.active_days} 天</td>
+            <td class="mono" style="color:var(--accent);font-size:11.5px;">${esc(a.top_file || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+
+      const fileCards = files.slice(0, 8).map(f => {
+        const pills = (f.owners || []).map(o =>
+          `<span class="pill">${esc(o.name)} <strong>${o.pct}%</strong></span>`
+        ).join('');
+        return `
+          <div style="padding:9px 0;border-bottom:1px solid rgba(148,163,184,0.08);">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+              <span class="mono" style="color:var(--accent);font-size:12.5px;">${esc(f.file)}</span>
+              <span style="font-size:12px;">
+                <span class="diff-add">+${f.added}</span>
+                <span class="diff-del">-${f.deleted}</span>
+                <span style="color:var(--dim);margin-left:4px;">(${f.commits} 次)</span>
+              </span>
+            </div>
+            <div class="owner-pills">${pills}</div>
+          </div>
+        `;
+      }).join('');
+
+      const commitRows = commits.slice(0, 20).map(c => `
+        <tr>
+          <td class="mono" style="white-space:nowrap;color:var(--muted)">${fmtTime(c.timestamp)}</td>
+          <td style="font-weight:600;">${esc(c.author_name)}</td>
+          <td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(c.message)}">${esc(c.message)}</td>
+          <td><span class="diff-add">+${c.lines_added}</span> / <span class="diff-del">-${c.lines_deleted}</span></td>
+          <td class="mono" style="color:var(--dim);font-size:11px;">${esc(c.commit_id.slice(0, 14))}</td>
+        </tr>
+      `).join('');
+
+      body.innerHTML = `
+        <div class="contrib-grid">
+          <div class="table-wrap" style="max-height:320px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>成员</th>
+                  <th title="50% 行变动 + 30% 字符变动 + 20% 提交频次">综合贡献占比</th>
+                  <th>提交</th>
+                  <th>增删行</th>
+                  <th>净增行</th>
+                  <th>新增字符</th>
+                  ${hasBlame ? '<th>现存行数 (Blame)</th>' : ''}
+                  <th>活跃天数</th>
+                  <th>主攻文件</th>
+                </tr>
+              </thead>
+              <tbody>${authorRows}</tbody>
+            </table>
+          </div>
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;max-height:320px;overflow-y:auto;">
+            <div style="font-size:13px;font-weight:700;margin-bottom:6px;color:var(--muted);">按文件贡献归属</div>
+            ${fileCards || '<div class="empty">暂无文件明细</div>'}
+          </div>
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);margin-bottom:8px;">展开最近 ${Math.min(20, commits.length)} 条提交 / 修订记录</summary>
+          <div class="table-wrap" style="max-height:280px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>作者</th>
+                  <th>摘要</th>
+                  <th>行变动</th>
+                  <th>版本 ID</th>
+                </tr>
+              </thead>
+              <tbody>${commitRows}</tbody>
+            </table>
+          </div>
+        </details>
+      `;
+    }
+
+    function render() {
+      if (!state.data) return;
+      renderMeta(state.data.meta || {});
+      renderKPIs(state.data.kpis || {}, state.data.activity_timestamps || []);
+      renderMembers(state.data.members || []);
+      renderTimeline(state.data.activity_timestamps || []);
+      renderHeatmap(state.data.activity_timestamps || []);
+      renderContributions(state.data.contributions || {});
+      renderFiles(state.data.files || []);
+      renderEvents(state.data.events || []);
+    }
+
+    // Event bindings
+    document.querySelectorAll('#range-switcher button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#range-switcher button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.range = btn.getAttribute('data-range');
+        fetchData();
+      });
+    });
+
+    document.querySelectorAll('#kind-switcher button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#kind-switcher button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.kind = btn.getAttribute('data-kind');
+        fetchData();
+      });
+    });
+
+    let searchTimer = null;
+    document.getElementById('search-input').addEventListener('input', e => {
+      state.q = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(fetchData, 220);
+    });
+
+    document.getElementById('clear-member-btn').addEventListener('click', () => {
+      state.member = '';
+      fetchData();
+    });
+
+    document.getElementById('refresh-btn').addEventListener('click', fetchData);
+
+    const autoBtn = document.getElementById('auto-btn');
+    const autoDot = document.getElementById('auto-dot');
+    const autoLabel = document.getElementById('auto-label');
+    function syncAutoTimer() {
+      clearInterval(state.timer);
+      if (state.autoRefresh && !window.__STATIC_DASHBOARD_DATA__) {
+        autoBtn.classList.add('active');
+        autoDot.classList.add('online');
+        autoLabel.textContent = '自动刷新 5s';
+        state.timer = setInterval(fetchData, 5000);
+      } else {
+        autoBtn.classList.remove('active');
+        autoDot.classList.remove('online');
+        autoLabel.textContent = window.__STATIC_DASHBOARD_DATA__ ? '静态模式' : '自动刷新已暂停';
+      }
+    }
+    autoBtn.addEventListener('click', () => {
+      if (window.__STATIC_DASHBOARD_DATA__) return;
+      state.autoRefresh = !state.autoRefresh;
+      syncAutoTimer();
+    });
+
+    syncAutoTimer();
+    fetchData();
+  </script>
+</body>
+</html>
