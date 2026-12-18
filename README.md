@@ -12,6 +12,14 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
 
 ---
 
+## Dashboard Preview
+
+<p align="center">
+  <img src="assets/dashboard-preview.svg" alt="Overleaf Monitor Interactive Dashboard Preview" width="100%" />
+</p>
+
+---
+
 ## Features
 
 - **Real-Time Presence & Cursor Monitor (`overleaf_presence_monitor.py`)**
@@ -120,7 +128,8 @@ All telemetry and contribution metrics are stored in a single SQLite database (`
 ```text
 overleaf-monitor/
 ├── assets/
-│   └── cover.jpg                  # Repository cover banner
+│   ├── cover.jpg                  # Repository cover banner
+│   └── dashboard-preview.svg      # Dashboard preview (synthetic telemetry)
 ├── overleaf_presence_monitor.py   # Passive Playwright monitor + SQLite/JSONL writer
 ├── git_contributions.py           # Git & Overleaf Web History contribution analyzer
 ├── dashboard.py                   # Stdlib HTTP server, JSON API & static HTML exporter

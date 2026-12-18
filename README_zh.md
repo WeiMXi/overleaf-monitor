@@ -6,36 +6,56 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-一个轻量、被动的 **Overleaf 协作成员状态监控与贡献量化分析** 工具。通过 Playwright 被动监听已登录的 Overleaf 项目页面，将协作成员的实时上下线与光标位置记录到 SQLite（WAL 模式），支持从 Git 仓库或 Overleaf 历史记录量化分析每位作者的贡献，并提供零依赖的交互式 HTML 可视化看板。
-
-> **合规与被动观测声明**：本工具仅被动观测你拥有合法访问权限的 Overleaf 项目页面事件，不导出 Cookie、不绕过身份验证，也不主动发送协作协议指令。
+> *“他们以余火为誓，终日守望于 Overleaf 的深渊之前——只为确认导师究竟有没有点开那篇 `main.tex`。”*
 
 ---
 
-## 核心特性
+## 为什么你需要「论文的监视者」？
 
-- **实时在线状态与光标监控（`overleaf_presence_monitor.py`）**
-  - 被动解析 Overleaf 实际使用的 Socket.IO v0.9（`/socket.io/1/websocket/...`）、Socket.IO v2–v4 以及 HTTP 长轮询帧。
-  - 精准追踪成员上下线（`clientTracking.getConnectedUsers`、`clientTracking.clientUpdated`、`clientTracking.clientDisconnected`）、多标签页会话计数，以及自动映射为真实 `.tex`/`.bib` 文件路径的光标位置。
-  - 内置健康检查、自动重连、登录态等待保护（`manual_intervention`）与滑动窗口帧去重。
-  - 原生写入 SQLite（WAL 并发读写模式），可选 JSONL 输出与 `--anonymize` 脱敏模式。
-- **Git / 历史修订贡献量化分析（`git_contributions.py`）**
-  - **Git 模式**：自动 `git clone` / `git fetch` 拉取 Overleaf Git Bridge（`https://git.overleaf.com/<project_id>`）或任意 GitHub/GitLab/本地镜像仓库，解析全量 `git log --numstat`，并对当前 HEAD 文本文件运行 `git blame` 统计**现存留存行数与占比**。
-  - **Overleaf Web History 自动回退**：在未开通 Git Bridge（如免费账号）或未配置 Git 凭据时，自动复用本地登录态调用 `/project/<id>/updates` 与 `/project/<id>/diff` 拉取修订历史与逐段增删统计。
-  - 支持 `--all` 拉取全部可用历史，并内置 SQLite 增量缓存，已计算过 diff 的修订不会重复请求。
-  - 量化维度包括：综合贡献占比、提交/修订次数、新增/删除/净增行数、新增字符数、现存行数（Blame）、活跃天数、主攻文件以及按文件归属占比。
-- **零依赖可视化 HTML 看板（`dashboard.py` + `dashboard.html`）**
-  - 后端仅用 Python 标准库，前端无任何外部 CDN 依赖，完全离线可用。
-  - 包含顶部 KPI 卡片、可点击联动的协作成员卡片、本地时区活跃时间线、7×24 写作节律热力图、Git/历史贡献排行榜、按文件归属占比与可检索的实时事件流。
-  - 支持 `--export report.html` 一键导出**单文件静态 HTML 快照**，无需启动服务器即可直接打开或分享。
+每个在 Overleaf 上写论文的人，大概都经历过以下灵魂拷问：
+
+- **薛定谔的导师审稿**：导师周一早上豪迈地说“今天一定帮你仔细改一遍”。你等了一万年，到了周五晚上，导师终于上线了——在 `abstract.tex` 第 14 行停留了 **2.3 秒**，然后优雅地关掉了标签页。没有证据？现在你的 SQLite 里精确到毫秒。
+- **量子态的合作者**：群里大家纷纷表示“正在全力推进 Section 3”，结果打开实时光标一看，三个人的光标齐刷刷停在 `Introduction` 第 1 行已经 48 小时没动过。
+- **深夜作息大揭秘**：到底是谁总在凌晨 3:14 偷偷把你的 `\ref{eq:1}` 删了？7×24 写作节律热力图让你一眼识破谁是阴间战神、谁是养生早起党。
+- **投稿前的贡献度终极审判**：谁写了 1400 行、谁删了 300 行、谁在 `git blame` 里留存了 60% 的最终正文、谁只在致谢里改了一个逗号？用数据说话，公平公正，童叟无欺。
+
+**Overleaf Monitor（论文的监视者）** 是一个轻量、被动的 Overleaf 协作遥测与贡献量化工具：通过 Playwright 静默观测你已登录的 Overleaf 项目页面，把成员上下线、实时光标位置、Git / 历史修订贡献统统记进 SQLite，并附带一个零依赖的暗色科研遥测看板。
+
+> **正经的合规声明**：本工具仅**被动监听**你拥有合法访问权限的 Overleaf 项目页面事件，不导出 Cookie、不绕过身份验证，也不主动向 Overleaf 发送任何协作协议指令。请仅用于你自己的合作项目，切勿用于未经授权的监控。
 
 ---
 
-## 快速开始
+## 看板效果预览（伪数据示例）
+
+<p align="center">
+  <img src="assets/dashboard-preview.svg" alt="论文的监视者看板效果图" width="100%" />
+</p>
+
+---
+
+## 核心装备
+
+- **实时深渊守望者（`overleaf_presence_monitor.py`）**
+  - 原生解码 Overleaf 线上实际使用的 **Socket.IO v0.9**（`/socket.io/1/websocket/...`），同时兼容 Socket.IO v2–v4 与 HTTP 长轮询。
+  - 精准捕获 `clientTracking.getConnectedUsers`、`clientTracking.clientUpdated`、`clientTracking.clientDisconnected`，自动追踪多标签页会话，并将内部 `doc_id` 翻译为真实 `.tex` / `.bib` 文件路径与行列号。
+  - 内置健康检查、断线自动重连、登录等待保护（不会在你输密码输到一半时刷新页面）与滑动窗口去重。
+  - 默认写入 **SQLite（WAL 并发读写模式）**，支持可选 JSONL 与 `--anonymize` 脱敏模式。
+- **法兰不死队贡献清算官（`git_contributions.py`）**
+  - **Git 模式**：自动 `git clone` / `git fetch` 拉取 Overleaf Git Bridge（`https://git.overleaf.com/<project_id>`）或任意 GitHub/GitLab/本地镜像仓库，解析全量 `git log --numstat`，并对当前文本文件跑 `git blame` 统计**最终留存行数（Surviving Lines）**。
+  - **Overleaf Web History 自动回退**：没开会员、用不了 Git Bridge？完全不慌！自动复用本地登录态调用 `/project/<id>/updates` 和 `/project/<id>/diff`，照样算出每个人的增删行数与字符数。
+  - 支持 `--all` 拉取全部可用历史，自带 SQLite 增量缓存，跑过一次之后再同步只需几秒钟。
+- **零依赖暗色遥测看板（`dashboard.py` + `dashboard.html`）**
+  - 纯 Python 标准库后端 + 无任何外部 CDN 的前端页面，断网也能丝滑打开。
+  - 顶部 KPI、可点击联动的成员卡片、本地时区活跃时间线、7×24 写作节律热力图、贡献排行榜、按文件归属占比、可搜索的实时事件流一应俱全。
+  - 支持 `--export report.html` 一键导出**单文件静态 HTML 战报**，直接双击打开或发给合作者（请酌情考虑群内气氛）。
+
+---
+
+## 快速上手
 
 ### 1. 安装依赖
 
-需要 Python 3.10+ 及 Playwright Chromium：
+需要 Python 3.10+ 和 Playwright Chromium：
 
 ```bash
 python3 -m venv .venv
@@ -44,74 +64,74 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
-### 2. 启动实时成员监控
+### 2. 开启实时守望
 
-首次运行会弹出可见的 Chromium 窗口以便登录 Overleaf（登录态保存在本地 `~/.cache/overleaf-monitor`）：
+首次运行会打开一个可见的 Chromium 窗口让你登录 Overleaf（登录态保存在本地 `~/.cache/overleaf-monitor`，以后就不用重复登录了）：
 
 ```bash
 python3 overleaf_presence_monitor.py \
-  --project-url 'https://www.overleaf.com/project/<YOUR_PROJECT_ID>' \
+  --project-url 'https://www.overleaf.com/project/<你的项目ID>' \
   --db overleaf_presence.db \
   --no-jsonl
 ```
 
 常用参数：
-- `--headless`：登录态就绪后无头后台运行。
-- `--anonymize`：不记录成员姓名和邮箱（仅保留加盐哈希 ID）。
-- `--salt <STRING>`：自定义成员 ID 哈希盐值（也可通过环境变量 `OVERLEAF_MONITOR_SALT` 设置）。
-- `--debug-frames`：记录脱敏后的未匹配非心跳帧，便于协议调试。
+- `--headless`：登录态就绪后切到后台无头模式默默守望。
+- `--anonymize`：脱敏模式，不记录姓名与邮箱，只保留加盐哈希 ID。
+- `--salt <STRING>`：自定义成员 ID 哈希盐值（也可用环境变量 `OVERLEAF_MONITOR_SALT`）。
+- `--debug-frames`：顺手记录脱敏后的未匹配非心跳帧，排查协议变动用。
 
-### 3. 同步并量化成员贡献
+### 3. 拉取并量化成员贡献
 
-**自动模式**（优先尝试 Git，无权限时自动回退至 Overleaf Web History API）：
+**自动模式**（优先走 Git，没有 Git 权限时自动平滑回退到 Overleaf 网页历史接口）：
 
 ```bash
 # 快速拉取近期修订与 diff
 python3 git_contributions.py \
-  --project-url 'https://www.overleaf.com/project/<YOUR_PROJECT_ID>' \
+  --project-url 'https://www.overleaf.com/project/<你的项目ID>' \
   --db overleaf_presence.db
 
-# 拉取全部可用历史（自动增量跳过 SQLite 中已缓存的修订）
+# 拉取全部可用历史（自动增量跳过数据库里已缓存的 diff）
 python3 git_contributions.py \
-  --project-url 'https://www.overleaf.com/project/<YOUR_PROJECT_ID>' \
+  --project-url 'https://www.overleaf.com/project/<你的项目ID>' \
   --db overleaf_presence.db \
   --source history \
   --all
 ```
 
-**Git 模式**（适用于 Overleaf Git Bridge、GitHub 同步仓库或本地仓库，附带 `git blame` 现存行数统计）：
+**纯 Git 模式**（如果你有 Overleaf Git Bridge 权限、GitHub 同步仓库或本地仓库，附带 `git blame` 留存行数）：
 
 ```bash
 python3 git_contributions.py \
-  --git-url 'https://git.overleaf.com/<YOUR_PROJECT_ID>' \
+  --git-url 'https://git.overleaf.com/<你的项目ID>' \
   --db overleaf_presence.db \
   --source git
 ```
 
-### 4. 打开实时看板或导出静态报告
+### 4. 打开看板或导出单文件战报
 
 ```bash
-# 启动本地实时看板：浏览器访问 http://127.0.0.1:8765
+# 启动实时自动刷新看板：浏览器访问 http://127.0.0.1:8765
 python3 dashboard.py --db overleaf_presence.db --port 8765
 
-# 或导出免服务器的单文件 HTML 报告
+# 或者导出免服务器的单文件 HTML 快照
 python3 dashboard.py --db overleaf_presence.db --export report.html
 ```
 
 ---
 
-## SQLite 数据表结构
+## SQLite 数据表一览
 
-所有实时遥测与贡献数据统一存储在单个 SQLite 数据库（`overleaf_presence.db`，WAL 模式）中：
+所有监控记录与贡献统计统一存放在 `overleaf_presence.db`（WAL 模式）：
 
-| 表名 | 说明 |
+| 表名 | 用途 |
 |---|---|
-| `members` | 成员聚合状态（姓名、邮箱、在线状态、活跃标签页数、最近文件与光标位置）。 |
-| `clients` | 按浏览器会话（`client_id` → `member_id`）追踪多标签页上下线状态。 |
+| `members` | 成员当前聚合状态（姓名、邮箱、是否在线、活跃标签页数、最后编辑的文件与行列号）。 |
+| `clients` | 按浏览器会话（`client_id` → `member_id`）精确追踪多开标签页的上下线。 |
 | `events` | 追加式时间序列事件流（`presence` / `cursor` / `lifecycle` / `debug_frame`）。 |
-| `contrib_commits` | 每次提交/修订的作者、增删行数、增删字符数及文件明细。 |
-| `contrib_blame` | Git 模式下通过 `git blame` 统计的各作者按文件现存行数。 |
-| `contrib_runs` | 历史同步记录元数据（来源、时间、同步条数）。 |
+| `contrib_commits` | 每次提交/修订的作者、增删行数、增删字符数及改动文件清单。 |
+| `contrib_blame` | Git 模式下各作者在当前手稿中的现存留存行数（按文件统计）。 |
+| `contrib_runs` | 历史同步记录元数据（数据来源、同步时间、同步条数）。 |
 
 ---
 
@@ -120,14 +140,15 @@ python3 dashboard.py --db overleaf_presence.db --export report.html
 ```text
 overleaf-monitor/
 ├── assets/
-│   └── cover.jpg                  # 仓库封面图
+│   ├── cover.jpg                  # 法兰不死队风仓库封面图
+│   └── dashboard-preview.svg      # 看板效果图（伪数据）
 ├── overleaf_presence_monitor.py   # 被动 Playwright 监控脚本 + SQLite/JSONL 写入
-├── git_contributions.py           # Git 与 Overleaf 历史贡献分析模块
+├── git_contributions.py           # Git 与 Overleaf 历史贡献量化分析
 ├── dashboard.py                   # 标准库 HTTP 服务、JSON API 与静态报告导出
 ├── dashboard.html                 # 零外部依赖的交互式看板前端
 ├── requirements.txt               # Python 依赖（playwright）
 ├── README.md                      # 英文主说明文档
-├── README_zh.md                   # 中文说明文档
+├── README_zh.md                   # 中文说明文档（本文件）
 └── LICENSE                        # MIT 开源协议
 ```
 
@@ -135,4 +156,4 @@ overleaf-monitor/
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MIT License](LICENSE) 开源。祝各位科研人早日过审，导师秒回，合作者永不咕咕。
