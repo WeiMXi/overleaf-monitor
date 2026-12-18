@@ -66,6 +66,7 @@ python3 overleaf_presence_monitor.py \
 Useful flags:
 - `--headless`: Run headless once your profile is already authenticated.
 - `--anonymize`: Omit member display names and emails (keep only salted hashes).
+- `--include-self`: Include the monitor's own browser session in presence/cursor records (excluded by default via `joinProjectResponse.publicId`).
 - `--salt <STRING>`: Custom salt for one-way member ID hashing (or set `OVERLEAF_MONITOR_SALT`).
 - `--debug-frames`: Log scrubbed unmatched non-heartbeat frames for protocol debugging.
 

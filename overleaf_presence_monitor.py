@@ -329,6 +329,42 @@ class SQLiteStore:
 
         self.conn.commit()
 
+    def resolve_client_member(self, client_id: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT member_id FROM clients WHERE client_id = ? AND member_id IS NOT NULL",
+            (client_id,),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
+
+    def reconcile_connected_clients(
+        self, project_url: str, active_client_ids: set[str], ts: str
+    ) -> None:
+        """Mark previously online clients absent from a getConnectedUsers snapshot as offline."""
+        rows = self.conn.execute(
+            "SELECT client_id, member_id FROM clients WHERE project_url = ? AND online = 1",
+            (project_url,),
+        ).fetchall()
+        stale_clients = [r[0] for r in rows if r[0] not in active_client_ids]
+        affected_members = {r[1] for r in rows if r[1]}
+        if stale_clients:
+            placeholders = ",".join("?" for _ in stale_clients)
+            self.conn.execute(
+                f"UPDATE clients SET online = 0, last_seen = ? WHERE client_id IN ({placeholders})",
+                [ts, *stale_clients],
+            )
+        for member_id in affected_members:
+            cnt_row = self.conn.execute(
+                "SELECT COUNT(*) FROM clients WHERE member_id = ? AND online = 1",
+                (member_id,),
+            ).fetchone()
+            active = int(cnt_row[0]) if cnt_row else 0
+            self.conn.execute(
+                "UPDATE members SET active_clients = ?, is_online = ? WHERE member_id = ?",
+                (active, 1 if active > 0 else 0, member_id),
+            )
+        if stale_clients or affected_members:
+            self.conn.commit()
+
     def close(self) -> None:
         try:
             self.conn.close()
@@ -547,6 +583,7 @@ def extract_events(
     client_to_user: dict[str, str] | None = None,
     doc_paths: dict[str, str] | None = None,
     anonymize: bool = False,
+    self_client_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract strongly identified collaboration presence/cursor records."""
     events: list[dict[str, Any]] = []
@@ -558,6 +595,9 @@ def extract_events(
         normalized_hint = ev_name or normalized_hint
         args = value[1:]
         if ev_name == "joinprojectresponse" and args and isinstance(args[0], dict):
+            public_id = args[0].get("publicId")
+            if self_client_ids is not None and isinstance(public_id, str) and public_id.strip():
+                self_client_ids.add(public_id.strip())
             project = args[0].get("project")
             if doc_paths is not None and isinstance(project, dict):
                 _collect_doc_paths(project.get("rootFolder"), "", doc_paths)
@@ -569,6 +609,8 @@ def extract_events(
                 if isinstance(target, (str, int))
                 else likely_client_id(target) if isinstance(target, dict) else None
             )
+            if self_client_ids is not None and client_raw and client_raw in self_client_ids:
+                return events
             user_raw = (
                 likely_user_id(target)
                 if isinstance(target, dict)
@@ -599,6 +641,8 @@ def extract_events(
             continue
 
         client_raw = likely_client_id(obj)
+        if self_client_ids is not None and client_raw and client_raw in self_client_ids:
+            continue
         user_raw = likely_user_id(obj)
         if client_to_user is not None and client_raw and user_raw and user_raw != client_raw:
             client_to_user[client_raw] = user_raw
@@ -686,6 +730,7 @@ class Monitor:
     salt: str
     db_path: Path | None = None
     anonymize: bool = False
+    include_self: bool = False
     debug_frames: bool = False
     health_interval: float = 5.0
     stale_after: float = 45.0
@@ -702,6 +747,7 @@ class Monitor:
     tasks: set[asyncio.Task[Any]] = field(default_factory=set, init=False, repr=False)
     pending_acks: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     client_to_user: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    self_client_ids: set[str] = field(default_factory=set, init=False, repr=False)
     doc_paths: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     recent_frame_hashes: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     generation: int = field(default=0, init=False)
@@ -808,11 +854,40 @@ class Monitor:
                 client_to_user=self.client_to_user,
                 doc_paths=self.doc_paths,
                 anonymize=self.anonymize,
+                self_client_ids=None if self.include_self else self.self_client_ids,
             )
-            if events:
-                self.record_events(source, events, packet.data)
+            filtered_events: list[dict[str, Any]] = []
+            for ev in events:
+                if (
+                    ev.get("kind") == "presence"
+                    and ev.get("online") is False
+                    and not ev.get("member_id")
+                ):
+                    cid = ev.get("client_id")
+                    resolved = self.store.resolve_client_member(cid) if (self.store and cid) else None
+                    if resolved:
+                        ev["member_id"] = resolved
+                    elif not self.debug_frames:
+                        # Skip orphan ghost disconnects for clients never seen online
+                        continue
+                filtered_events.append(ev)
+
+            if filtered_events:
+                self.record_events(source, filtered_events, packet.data)
             else:
                 self.record_debug_frame(source, packet)
+
+            if (
+                self.store is not None
+                and event_hint
+                and "getconnectedusers" in event_hint.lower()
+            ):
+                active_cids = {
+                    ev["client_id"]
+                    for ev in filtered_events
+                    if ev.get("kind") == "presence" and ev.get("online") is not False and ev.get("client_id")
+                }
+                self.store.reconcile_connected_clients(self.project_url, active_cids, utc_now())
 
     async def inspect_page_state(self, page: Page, generation: int) -> None:
         if page is not self.page or generation != self.generation or page.is_closed():
@@ -886,6 +961,7 @@ class Monitor:
                     client_to_user=self.client_to_user,
                     doc_paths=self.doc_paths,
                     anonymize=self.anonymize,
+                    self_client_ids=None if self.include_self else self.self_client_ids,
                 )
                 if events:
                     self.record_events("http", events, payload)
@@ -1107,6 +1183,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-jsonl", action="store_true", help="Disable JSONL file output")
     parser.add_argument("--anonymize", action="store_true",
                         help="Omit member display names and emails (keep only salted hashes)")
+    parser.add_argument("--include-self", action="store_true",
+                        help="Include the monitor's own browser session in presence/cursor records")
     parser.add_argument("--profile-dir", type=Path, default=Path.home() / ".cache" / "overleaf-monitor")
     parser.add_argument("--interval", type=float, default=5.0, help="Health-check interval in seconds")
     parser.add_argument("--stale-after", type=float, default=45.0,
@@ -1135,6 +1213,7 @@ async def main() -> None:
         salt=args.salt,
         db_path=None if args.no_db else args.db,
         anonymize=args.anonymize,
+        include_self=args.include_self,
         debug_frames=args.debug_frames,
         health_interval=max(0.5, args.interval),
         stale_after=max(args.stale_after, args.interval * 2),

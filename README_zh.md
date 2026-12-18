@@ -78,6 +78,7 @@ python3 overleaf_presence_monitor.py \
 常用参数：
 - `--headless`：登录态就绪后切到后台无头模式默默守望。
 - `--anonymize`：脱敏模式，不记录姓名与邮箱，只保留加盐哈希 ID。
+- `--include-self`：在实时状态中保留监控浏览器自身会话（默认通过 `joinProjectResponse.publicId` 自动剔除）。
 - `--salt <STRING>`：自定义成员 ID 哈希盐值（也可用环境变量 `OVERLEAF_MONITOR_SALT`）。
 - `--debug-frames`：顺手记录脱敏后的未匹配非心跳帧，排查协议变动用。
 
