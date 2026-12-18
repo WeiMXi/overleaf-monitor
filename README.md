@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/cover.jpg" alt="Overleaf Monitor — 论文的监视者" width="100%" />
+</p>
+
 # Overleaf Monitor
 
 [English](README.md) | [简体中文](README_zh.md)
@@ -115,6 +119,8 @@ All telemetry and contribution metrics are stored in a single SQLite database (`
 
 ```text
 overleaf-monitor/
+├── assets/
+│   └── cover.jpg                  # Repository cover banner
 ├── overleaf_presence_monitor.py   # Passive Playwright monitor + SQLite/JSONL writer
 ├── git_contributions.py           # Git & Overleaf Web History contribution analyzer
 ├── dashboard.py                   # Stdlib HTTP server, JSON API & static HTML exporter

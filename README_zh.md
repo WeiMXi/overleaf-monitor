@@ -1,4 +1,8 @@
-# Overleaf Monitor
+<p align="center">
+  <img src="assets/cover.jpg" alt="论文的监视者 — Overleaf Monitor" width="100%" />
+</p>
+
+# 论文的监视者 (Overleaf Monitor)
 
 [English](README.md) | [简体中文](README_zh.md)
 
@@ -115,6 +119,8 @@ python3 dashboard.py --db overleaf_presence.db --export report.html
 
 ```text
 overleaf-monitor/
+├── assets/
+│   └── cover.jpg                  # 仓库封面图
 ├── overleaf_presence_monitor.py   # 被动 Playwright 监控脚本 + SQLite/JSONL 写入
 ├── git_contributions.py           # Git 与 Overleaf 历史贡献分析模块
 ├── dashboard.py                   # 标准库 HTTP 服务、JSON API 与静态报告导出
