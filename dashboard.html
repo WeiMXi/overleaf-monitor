@@ -279,6 +279,23 @@
     .m-meta strong { color: var(--text); font-weight: 600; }
     .mono { font-family: var(--mono); }
 
+    .share-layout {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 24px 6%;
+      font-size: 13px;
+    }
+    .share-row {
+      display: grid;
+      grid-template-columns: auto 1fr auto 64px;
+      gap: 10px;
+      margin-top: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+    .share-row strong { text-align: right; }
+
     /* Charts Layout */
     .two-col {
       display: grid;
@@ -430,6 +447,12 @@
       color: var(--dim);
       font-size: 13px;
     }
+    #projects {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;margin:14px 0}
+    #projects a {padding:14px;border:1px solid var(--border);border-radius:12px;color:var(--text);text-decoration:none;min-width:0}
+    #projects a:hover,#projects [aria-current] {border-color:var(--accent);background:rgba(52,211,153,.07)}
+    #projects strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-bottom:7px}
+    #projects span {font-size:12px;color:var(--muted)}
+    #projects [aria-current] strong {color:var(--accent)}
   </style>
 </head>
 <body>
@@ -459,17 +482,40 @@
       </div>
     </header>
 
+    <section id="collector" class="card" style="margin-bottom:18px" hidden>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+        <strong id="project-count">项目</strong>
+        <a class="btn active" href="/setup?project=new" id="add-project" style="margin-left:auto">＋ 添加项目</a>
+      </div>
+      <nav id="projects" aria-label="切换项目"></nav>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <strong id="monitor-status"></strong>
+        <span class="pill" id="sync-state"></span>
+        <a href="/setup" class="btn active" style="margin-left:auto" id="setup-link">配置监控</a>
+      </div>
+    </section>
     <section class="kpi-grid" id="kpi-grid"></section>
 
     <section style="margin-bottom: 20px;">
       <div class="sec-head">
         <h2 class="sec-title">
           协作成员状态
-          <span class="pill" id="member-filter-hint">点击成员卡片可筛选全局视图</span>
+          <span class="pill" id="member-filter-hint">点击成员查看详情并筛选活动</span>
         </h2>
         <button class="btn" id="clear-member-btn" style="display:none;">清除成员筛选</button>
       </div>
       <div class="members-grid" id="members-grid"></div>
+    </section>
+
+    <section class="card" style="margin-bottom:20px">
+      <div class="sec-head">
+        <h2 class="sec-title">成员贡献占比</h2>
+        <div class="segmented" id="share-switcher">
+          <button class="active" data-mode="activity">活动次数</button>
+          <button data-mode="history">历史提交</button>
+        </div>
+      </div>
+      <div id="share-chart"></div>
     </section>
 
     <section class="two-col">
@@ -545,6 +591,7 @@
   <div class="tooltip" id="tooltip"></div>
 
   <script>
+    const projectKey = new URLSearchParams(location.search).get('project') || 'main';
     const state = {
       range: '24h',
       member: '',
@@ -620,7 +667,9 @@
     }
     function hideTip() { tooltip.style.opacity = '0'; }
 
+    let requestId = 0;
     async function fetchData() {
+      const id = ++requestId;
       if (window.__STATIC_DASHBOARD_DATA__) {
         state.data = window.__STATIC_DASHBOARD_DATA__;
         render();
@@ -631,14 +680,20 @@
         kind: state.kind,
         limit: '180',
       });
+      if (document.body.hasAttribute('data-managed')) params.set('project', projectKey);
       if (state.member) params.set('member', state.member);
       if (state.q.trim()) params.set('q', state.q.trim());
       try {
         const res = await fetch('/api/dashboard?' + params.toString(), { cache: 'no-store' });
-        state.data = await res.json();
+        const data = await res.json();
+        if (id !== requestId) return;
+        if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+        if (data.overview) renderProjects(data.overview);
+        state.data = data;
         render();
       } catch (err) {
-        document.getElementById('submeta').textContent = '无法连接后端 API: ' + err.message;
+        if (id !== requestId) return;
+        document.getElementById('submeta').textContent = '看板加载失败：' + err.message;
       }
     }
 
@@ -722,6 +777,12 @@
               </span>
             </div>
             <div class="m-meta">
+              ${selected ? `
+                <div>状态事件<br><strong>${m.event_count - m.cursor_count} 次</strong></div>
+                <div>光标事件<br><strong>${m.cursor_count} 次</strong></div>
+                <div style="grid-column:1/-1">首次记录 · ${fmtTime(m.first_seen)}<br>
+                  常用文件 · <strong>${esc(m.top_file || '暂无')}</strong></div>
+              ` : ''}
               <div>最近活跃<br><strong>${relTime(m.last_seen)}</strong></div>
               <div>估算活跃时长<br><strong>${m.active_minutes} 分钟</strong></div>
               <div style="grid-column:1/-1;">
@@ -741,6 +802,48 @@
         });
       });
     }
+
+    function renderShares() {
+      const history = document.querySelector('#share-switcher .active').dataset.mode === 'history';
+      const data = state.data;
+      const rows = (history
+        ? (data.contributions?.authors || []).map(a => [a.author_name || a.author_email || a.author_key, a.commits])
+        : data.members.map(m => [m.display_name || m.email || m.member_id, m.event_count])
+      ).sort((a, b) => b[1] - a[1]);
+      const total = rows.reduce((sum, row) => sum + row[1], 0);
+      const box = document.getElementById('share-chart');
+      if (!total) {
+        box.innerHTML = `<div class="empty">${history ? '暂无已同步的历史提交' : '所选时段暂无成员活动'}</div>`;
+        return;
+      }
+      let cumulative = 0;
+      const stops = [];
+      const legend = rows.map(([name, count], i) => {
+        const color = `hsl(${(160 + i * 137.5) % 360} 72% 62%)`;
+        const start = cumulative / total * 100;
+        cumulative += count;
+        if (count) stops.push(`${color} ${start}% ${cumulative / total * 100}%`);
+        return `<div class="share-row">
+          <span style="color:${color}">●</span><span style="overflow-wrap:anywhere">${esc(name)}</span>
+          <span>${count} 次</span><strong>${(100 * count / total).toFixed(1)}%</strong>
+        </div>`;
+      }).join('');
+      box.innerHTML = `<div class="share-layout">
+        <div aria-hidden="true" style="width:176px;height:176px;border-radius:50%;background:conic-gradient(${stops.join(',')})"></div>
+        <div style="flex:1 1 280px;max-width:560px;min-width:0">
+          <div style="color:var(--muted)">${history ? '全部已同步历史 · 按作者统计' : '所选时段 · 全体成员状态与光标事件'} · 共 ${total} 次</div>
+          ${legend}
+        </div>
+      </div>`;
+    }
+
+    document.querySelectorAll('#share-switcher button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelector('#share-switcher .active').classList.remove('active');
+        btn.classList.add('active');
+        if (state.data) renderShares();
+      });
+    });
 
     function renderTimeline(timestamps) {
       const box = document.getElementById('timeline-box');
@@ -1051,11 +1154,14 @@
       renderMeta(state.data.meta || {});
       renderKPIs(state.data.kpis || {}, state.data.activity_timestamps || []);
       renderMembers(state.data.members || []);
+      renderShares();
       renderTimeline(state.data.activity_timestamps || []);
       renderHeatmap(state.data.activity_timestamps || []);
       renderContributions(state.data.contributions || {});
       renderFiles(state.data.files || []);
-      renderEvents(state.data.events || []);
+      const events = state.data.events || [];
+      renderEvents(window.__STATIC_DASHBOARD_DATA__ && state.member
+        ? events.filter(e => e.member_id === state.member) : events);
     }
 
     // Event bindings
@@ -1113,6 +1219,31 @@
       syncAutoTimer();
     });
 
+    function renderProjects(info) {
+      const title = p => p.name || (p.url ? '项目 · ' + p.url.slice(-8) : '首个项目');
+      document.getElementById('collector').hidden = false;
+      document.getElementById('project-count').textContent =
+        '项目总览 · ' + info.projects.filter(p => p.url).length + ' 个项目';
+      document.getElementById('add-project').hidden = !info.url;
+      document.getElementById('projects').innerHTML = info.projects.map(p => `
+        <a href="/?project=${p.id}&range=${state.range}" ${p.id === info.id ? 'aria-current="page"' : ''}
+           title="${esc(p.url)}">
+          <strong>${esc(title(p))}</strong>
+          <span>${esc(p.status)} · ${p.configured ? (p.online ?? '—') : '—'} 人在线 · ${p.activity ?? '—'} 次活动</span>
+        </a>`).join('');
+      document.getElementById('monitor-status').textContent = title(info) + ' · ' + info.status;
+      document.getElementById('sync-state').textContent = '历史记录 · ' + info.history;
+      const link = document.getElementById('setup-link');
+      link.href = '/setup?project=' + info.id;
+      link.textContent = info.configured ? '管理登录' : '开始配置';
+    }
+    const rangeParam = new URLSearchParams(location.search).get('range');
+    const rangeButton = [...document.querySelectorAll('#range-switcher button')].find(b => b.dataset.range === rangeParam);
+    if (rangeButton && document.body.hasAttribute('data-managed')) {
+      document.querySelector('#range-switcher .active').classList.remove('active');
+      rangeButton.classList.add('active');
+      state.range = rangeParam;
+    }
     syncAutoTimer();
     fetchData();
   </script>

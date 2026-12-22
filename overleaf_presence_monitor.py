@@ -738,6 +738,9 @@ class Monitor:
     max_backoff: float = 60.0
     max_failures: int = 12
 
+    session_cookies: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    project_name: str = field(default="", init=False)
+    access_denied: bool = field(default=False, init=False)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
     refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     context: BrowserContext | None = field(default=None, init=False, repr=False)
@@ -847,6 +850,12 @@ class Monitor:
             event_hint = packet.event_name
             if packet.kind == "ack" and packet.ack_id:
                 event_hint = self.pending_acks.pop(packet.ack_id, event_hint)
+            data = packet.data
+            if (isinstance(data, list) and len(data) > 1 and data[0] == "joinProjectResponse"
+                    and isinstance(data[1], dict)):
+                project = data[1].get("project")
+                if isinstance(project, dict) and isinstance(project.get("name"), str):
+                    self.project_name = project["name"].strip()
             events = extract_events(
                 packet.data,
                 self.salt,
@@ -943,6 +952,10 @@ class Monitor:
             return
         status = response.status
         url_lower = response.url.lower()
+        if self.session_cookies and response.url.split("?")[0] in (
+            self.project_url, self.project_url + "/updates"
+        ) and status in (401, 403, 404):
+            self.access_denied = True
         relevant = any(word in url_lower
                        for word in ("presence", "collabor", "socket", "editor", "project"))
         if relevant and 200 <= status < 400:
@@ -1116,13 +1129,22 @@ class Monitor:
             str(self.profile_dir), headless=headless,
             viewport={"width": 1440, "height": 1000},
         )
+        if self.session_cookies:
+            await self.context.add_cookies(self.session_cookies)
         page = self.context.pages[0] if self.context.pages else await self.context.new_page()
         await self.attach_page(page)
-        await page.goto(self.project_url, wait_until="domcontentloaded",
+        response = await page.goto(self.project_url, wait_until="domcontentloaded",
                         timeout=int(self.reload_timeout * 1000))
+        if self.session_cookies and response and response.status in (401, 403, 404):
+            self.access_denied = True
+            self.state = "manual_intervention"
+            self.status("auth_required")
+            return
+        self.state = "starting"
         await self.inspect_page_state(page, self.generation)
-        if self.state != "manual_intervention":
-            self.state = "connected"
+        if self.state == "manual_intervention":
+            return
+        self.state = "connected"
         self.consecutive_failures = 0
         self.last_activity = time.monotonic()
         self.status("connected")
@@ -1137,6 +1159,7 @@ class Monitor:
                         try:
                             await self.launch_context(playwright, headless)
                         except Exception as exc:
+                            await self.close_context()
                             self.consecutive_failures += 1
                             self.state = "degraded"
                             self.status("reconnect_failed", error=type(exc).__name__,

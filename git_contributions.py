@@ -313,128 +313,133 @@ async def fetch_overleaf_history(
             if "/login" in page.url.lower():
                 raise RuntimeError("Overleaf session not logged in; run monitor once to authenticate")
 
-            # Paginate /updates until exhausted or max_updates reached (0 = unlimited)
-            all_updates: list[dict[str, Any]] = []
-            before_ts: int | None = None
-            while max_updates == 0 or len(all_updates) < max_updates:
-                qs = "min_count=50" + (f"&before={before_ts}" if before_ts is not None else "")
-                res = await page.evaluate(
-                    """async (url) => {
-                        const r = await fetch(url);
-                        if (!r.ok) return {status: r.status, body: await r.text()};
-                        return {status: r.status, body: await r.json()};
-                    }""",
-                    f"/project/{project_id}/updates?{qs}",
-                )
-                if res["status"] != 200 or not isinstance(res["body"], dict):
-                    break
-                batch = res["body"].get("updates") or []
-                if not batch:
-                    break
-                all_updates.extend(batch)
-                next_before = res["body"].get("nextBeforeTimestamp")
-                if not next_before or next_before == before_ts:
-                    break
-                before_ts = next_before
-
-            if max_updates > 0:
-                all_updates = all_updates[:max_updates]
-            print(f"[History] Found {len(all_updates)} updates; fetching diffs...", file=sys.stderr)
-            commits: list[dict[str, Any]] = []
-            diff_calls = 0
-            skipped_cached = 0
-
-            for idx, upd in enumerate(all_updates, 1):
-                from_v = upd.get("fromV")
-                to_v = upd.get("toV")
-                commit_id = f"ol:{project_id}:{from_v}-{to_v}"
-                if commit_id in existing_done:
-                    skipped_cached += 1
-                    continue
-
-                meta = upd.get("meta") or {}
-                end_ts = meta.get("end_ts") or meta.get("start_ts")
-                if isinstance(end_ts, (int, float)):
-                    ts_utc = datetime.fromtimestamp(end_ts / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-                else:
-                    ts_utc = utc_now()
-
-                users = meta.get("users") or []
-                if users and isinstance(users[0], dict):
-                    u0 = users[0]
-                    full_name = " ".join(
-                        part.strip()
-                        for part in (u0.get("first_name"), u0.get("last_name"))
-                        if isinstance(part, str) and part.strip()
-                    ) or u0.get("name")
-                    author_key, author_name, author_email = normalize_author(full_name, u0.get("email"))
-                else:
-                    author_key, author_name, author_email = normalize_author("Unknown", None)
-
-                pathnames = [pn for pn in (upd.get("pathnames") or []) if isinstance(pn, str)]
-                labels = [
-                    lb.get("comment") for lb in (upd.get("labels") or [])
-                    if isinstance(lb, dict) and lb.get("comment")
-                ]
-                msg = "; ".join(labels) if labels else (
-                    f"Edited {', '.join(pathnames[:3])}" if pathnames else f"Project update v{from_v}→v{to_v}"
-                )
-
-                files_info: list[dict[str, Any]] = []
-                total_la = total_ld = total_ca = total_cd = 0
-
-                for pn in pathnames:
-                    la = ld = ca = cd = 0
-                    can_diff = (max_diffs == 0 or diff_calls < max_diffs)
-                    if can_diff and from_v is not None and to_v is not None:
-                        diff_calls += 1
-                        if diff_calls % 25 == 0:
-                            print(f"[History] Progress: {idx}/{len(all_updates)} updates, {diff_calls} diffs...", file=sys.stderr)
-                            await asyncio.sleep(0.25)
-                        dres = await page.evaluate(
-                            """async ({pid, pn, fv, tv}) => {
-                                const url = `/project/${pid}/diff?pathname=${encodeURIComponent(pn)}&from=${fv}&to=${tv}`;
-                                const r = await fetch(url);
-                                if (!r.ok) return null;
-                                return await r.json();
-                            }""",
-                            {"pid": project_id, "pn": pn, "fv": from_v, "tv": to_v},
-                        )
-                        if isinstance(dres, dict) and isinstance(dres.get("diff"), list):
-                            la, ld, ca, cd = _count_diff_stats(dres["diff"])
-                    total_la += la
-                    total_ld += ld
-                    total_ca += ca
-                    total_cd += cd
-                    files_info.append(
-                        {"file": pn, "added": la, "deleted": ld, "chars_added": ca, "chars_deleted": cd}
-                    )
-
-                commits.append(
-                    {
-                        "commit_id": commit_id,
-                        "source": "overleaf_history",
-                        "project_id": project_id,
-                        "timestamp": ts_utc,
-                        "author_key": author_key,
-                        "author_name": author_name,
-                        "author_email": author_email,
-                        "message": msg[:500],
-                        "files_changed": len(files_info),
-                        "lines_added": total_la,
-                        "lines_deleted": total_ld,
-                        "chars_added": total_ca,
-                        "chars_deleted": total_cd,
-                        "files_json": json.dumps(files_info, ensure_ascii=False),
-                    }
-                )
-            note = (
-                f"fetched {len(commits)} new/updated revisions ({diff_calls} diffs, "
-                f"{skipped_cached} cached skipped) via Overleaf History API"
-            )
-            return commits, note
+            return await history_from_page(page, project_id, existing_done, max_updates, max_diffs)
         finally:
             await ctx.close()
+
+
+async def history_from_page(page, project_id, existing_done, max_updates=120, max_diffs=60):
+    """Use an authenticated editor page without opening a competing browser profile."""
+    # Paginate /updates until exhausted or max_updates reached (0 = unlimited)
+    all_updates: list[dict[str, Any]] = []
+    before_ts: int | None = None
+    while max_updates == 0 or len(all_updates) < max_updates:
+        qs = "min_count=50" + (f"&before={before_ts}" if before_ts is not None else "")
+        res = await page.evaluate(
+            """async (url) => {
+                const r = await fetch(url);
+                if (!r.ok) return {status: r.status, body: await r.text()};
+                return {status: r.status, body: await r.json()};
+            }""",
+            f"/project/{project_id}/updates?{qs}",
+        )
+        if res["status"] != 200 or not isinstance(res["body"], dict) or "updates" not in res["body"]:
+            raise RuntimeError("History API unavailable")
+        batch = res["body"].get("updates") or []
+        if not batch:
+            break
+        all_updates.extend(batch)
+        next_before = res["body"].get("nextBeforeTimestamp")
+        if not next_before or next_before == before_ts:
+            break
+        before_ts = next_before
+
+    if max_updates > 0:
+        all_updates = all_updates[:max_updates]
+    print(f"[History] Found {len(all_updates)} updates; fetching diffs...", file=sys.stderr)
+    commits: list[dict[str, Any]] = []
+    diff_calls = 0
+    skipped_cached = 0
+
+    for idx, upd in enumerate(all_updates, 1):
+        from_v = upd.get("fromV")
+        to_v = upd.get("toV")
+        commit_id = f"ol:{project_id}:{from_v}-{to_v}"
+        if commit_id in existing_done:
+            skipped_cached += 1
+            continue
+
+        meta = upd.get("meta") or {}
+        end_ts = meta.get("end_ts") or meta.get("start_ts")
+        if isinstance(end_ts, (int, float)):
+            ts_utc = datetime.fromtimestamp(end_ts / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        else:
+            ts_utc = utc_now()
+
+        users = meta.get("users") or []
+        if users and isinstance(users[0], dict):
+            u0 = users[0]
+            full_name = " ".join(
+                part.strip()
+                for part in (u0.get("first_name"), u0.get("last_name"))
+                if isinstance(part, str) and part.strip()
+            ) or u0.get("name")
+            author_key, author_name, author_email = normalize_author(full_name, u0.get("email"))
+        else:
+            author_key, author_name, author_email = normalize_author("Unknown", None)
+
+        pathnames = [pn for pn in (upd.get("pathnames") or []) if isinstance(pn, str)]
+        labels = [
+            lb.get("comment") for lb in (upd.get("labels") or [])
+            if isinstance(lb, dict) and lb.get("comment")
+        ]
+        msg = "; ".join(labels) if labels else (
+            f"Edited {', '.join(pathnames[:3])}" if pathnames else f"Project update v{from_v}→v{to_v}"
+        )
+
+        files_info: list[dict[str, Any]] = []
+        total_la = total_ld = total_ca = total_cd = 0
+
+        for pn in pathnames:
+            la = ld = ca = cd = 0
+            can_diff = (max_diffs == 0 or diff_calls < max_diffs)
+            if can_diff and from_v is not None and to_v is not None:
+                diff_calls += 1
+                if diff_calls % 25 == 0:
+                    print(f"[History] Progress: {idx}/{len(all_updates)} updates, {diff_calls} diffs...", file=sys.stderr)
+                    await asyncio.sleep(0.25)
+                dres = await page.evaluate(
+                    """async ({pid, pn, fv, tv}) => {
+                        const url = `/project/${pid}/diff?pathname=${encodeURIComponent(pn)}&from=${fv}&to=${tv}`;
+                        const r = await fetch(url);
+                        if (!r.ok) return null;
+                        return await r.json();
+                    }""",
+                    {"pid": project_id, "pn": pn, "fv": from_v, "tv": to_v},
+                )
+                if isinstance(dres, dict) and isinstance(dres.get("diff"), list):
+                    la, ld, ca, cd = _count_diff_stats(dres["diff"])
+            total_la += la
+            total_ld += ld
+            total_ca += ca
+            total_cd += cd
+            files_info.append(
+                {"file": pn, "added": la, "deleted": ld, "chars_added": ca, "chars_deleted": cd}
+            )
+
+        commits.append(
+            {
+                "commit_id": commit_id,
+                "source": "overleaf_history",
+                "project_id": project_id,
+                "timestamp": ts_utc,
+                "author_key": author_key,
+                "author_name": author_name,
+                "author_email": author_email,
+                "message": msg[:500],
+                "files_changed": len(files_info),
+                "lines_added": total_la,
+                "lines_deleted": total_ld,
+                "chars_added": total_ca,
+                "chars_deleted": total_cd,
+                "files_json": json.dumps(files_info, ensure_ascii=False),
+            }
+        )
+    note = (
+        f"fetched {len(commits)} new/updated revisions ({diff_calls} diffs, "
+        f"{skipped_cached} cached skipped) via Overleaf History API"
+    )
+    return commits, note
 
 
 def save_contributions(

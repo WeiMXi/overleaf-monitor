@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -113,7 +114,7 @@ def query_dashboard_data(
             where_parts.append("timestamp >= ?")
             params.append(cutoff)
         if member_filter:
-            where_parts.append("member_id = ?")
+            where_parts.append("e.member_id = ?")
             params.append(member_filter)
         where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
@@ -123,7 +124,7 @@ def query_dashboard_data(
             SELECT
                 SUM(CASE WHEN kind = 'presence' THEN 1 ELSE 0 END) AS presence_events,
                 SUM(CASE WHEN kind = 'cursor' THEN 1 ELSE 0 END) AS cursor_events
-            FROM events
+            FROM events e
             {where_sql}
             """,
             params,
@@ -205,7 +206,7 @@ def query_dashboard_data(
                     MIN(line) AS min_line,
                     MAX(line) AS max_line,
                     MAX(timestamp) AS last_seen
-                FROM events
+                FROM events e
                 WHERE {" AND ".join(file_where)}
                 GROUP BY file
                 ORDER BY count DESC
@@ -223,7 +224,7 @@ def query_dashboard_data(
             for r in conn.execute(
                 f"""
                 SELECT timestamp, kind
-                FROM events
+                FROM events e
                 WHERE {" AND ".join(ts_where)}
                 ORDER BY id DESC
                 LIMIT 8000
@@ -241,7 +242,7 @@ def query_dashboard_data(
         if search_query:
             like = f"%{search_query}%"
             ev_where.append(
-                "(COALESCE(member_name,'') LIKE ? OR COALESCE(member_id,'') LIKE ? "
+                "(COALESCE(e.member_name,m.display_name,'') LIKE ? OR COALESCE(e.member_id,'') LIKE ? "
                 "OR COALESCE(file,'') LIKE ? OR COALESCE(event,'') LIKE ? OR COALESCE(kind,'') LIKE ?)"
             )
             ev_params.extend([like, like, like, like, like])
@@ -296,7 +297,21 @@ def query_dashboard_data(
         conn.close()
 
 
-def make_handler(db_path: Path, html_path: Path):
+def project_counts(db, range_key):
+    conn = open_db_readonly(db)
+    try:
+        cutoff = cutoff_for_range(range_key) or ""
+        row = conn.execute("""
+            SELECT (SELECT COUNT(*) FROM members WHERE is_online = 1) AS online,
+                   (SELECT COUNT(*) FROM events WHERE kind IN ('presence', 'cursor')
+                    AND timestamp >= ?) AS activity
+        """, (cutoff,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def make_handler(db_path: Path, html_path: Path, collector=None):
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -306,20 +321,66 @@ def make_handler(db_path: Path, html_path: Path):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
+        def local_host(self):
+            return re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]+)?", self.headers.get("Host", ""))
+
+        def do_POST(self):
+            if not collector or self.path != "/api/setup":
+                return self.send_error(404)
+            if (not self.local_host() or self.headers.get("Origin") != "http://" + self.headers["Host"]
+                    or self.headers.get_content_type() != "application/json"):
+                return self.send_error(403)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    return self.send_error(413)
+                data = json.loads(self.rfile.read(size))
+            except ValueError:
+                return self.send_error(400)
+            if not isinstance(data, dict):
+                return self.send_error(400)
+            if data.get("action") in ("open", "finish", "cancel"):
+                from login_bridge import login_action
+                code, result = login_action(collector, data)
+                return self._send_bytes(json.dumps(result).encode(), "application/json", code)
+            code, message, key = collector.update(data)
+            self._send_bytes(json.dumps({"message": message, "project": key}).encode(), "application/json", code)
+
         def do_GET(self) -> None:
+            if collector and not self.local_host():
+                return self.send_error(403)
             parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            key = qs.get("project", ["main"])[0]
+            if collector and parsed.path.startswith("/novnc/"):
+                from login_bridge import serve_script
+                return serve_script(self, parsed.path)
+            if collector and parsed.path.startswith("/display/"):
+                from login_bridge import display
+                return display(self, parsed.path)
+            if collector and parsed.path == "/setup":
+                return self._send_bytes(html_path.with_name("setup.html").read_bytes(), "text/html; charset=utf-8")
+            if collector and key not in collector.items:
+                return self._send_bytes(b'{"error":"Unknown project"}', "application/json", 404)
+            if collector and parsed.path == "/api/setup":
+                return self._send_bytes(json.dumps(collector.public(key)).encode(), "application/json")
             if parsed.path in ("/", "/index.html", "/dashboard.html"):
                 if not html_path.exists():
                     self._send_bytes(b"dashboard.html not found", "text/plain", HTTPStatus.NOT_FOUND)
                     return
-                self._send_bytes(html_path.read_bytes(), "text/html; charset=utf-8")
+                body = html_path.read_bytes()
+                if collector:
+                    body = body.replace(b"<body>", b"<body data-managed>")
+                self._send_bytes(body, "text/html; charset=utf-8")
                 return
 
             if parsed.path == "/api/dashboard":
-                qs = parse_qs(parsed.query)
                 range_key = qs.get("range", ["24h"])[0]
                 member = qs.get("member", [""])[0] or None
                 kind = qs.get("kind", ["all"])[0] or "all"
@@ -330,13 +391,21 @@ def make_handler(db_path: Path, html_path: Path):
                     limit = 150
                 try:
                     payload = query_dashboard_data(
-                        db_path,
+                        collector.items[key].db if collector else db_path,
                         range_key=range_key,
                         member_filter=member,
                         kind_filter=kind,
                         search_query=search,
                         limit=limit,
                     )
+                    if collector:
+                        overview = collector.public(key)
+                        for item in overview["projects"]:
+                            try:
+                                item.update(project_counts(collector.items[item["id"]].db, range_key))
+                            except sqlite3.Error:
+                                item.update(activity=None, online=None)
+                        payload["overview"] = overview
                     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                     self._send_bytes(data, "application/json; charset=utf-8")
                 except Exception as exc:
@@ -367,6 +436,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--export", type=Path, default=None, help="Export standalone HTML snapshot instead of serving")
     parser.add_argument("--range", default="all", choices=list(RANGE_DELTAS.keys()), help="Time range for --export")
+    parser.add_argument("--managed", action="store_true", help="Enable local collector and setup")
     args = parser.parse_args()
 
     html_path = Path(__file__).resolve().parent / "dashboard.html"
@@ -375,7 +445,11 @@ def main() -> None:
         print(f"Exported standalone snapshot to {args.export.resolve()}")
         return
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, html_path))
+    collector = None
+    if args.managed:
+        from collector import Projects
+        collector = Projects(args.db)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, html_path, collector))
     print(f"Overleaf Presence Dashboard -> http://{args.host}:{args.port} (DB: {args.db})")
     try:
         server.serve_forever()

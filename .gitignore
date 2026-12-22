@@ -24,3 +24,7 @@ repos/
 .env
 .vscode/
 .idea/
+
+/data/
+/overleaf-monitor-linux-amd64.tar.gz
+/overleaf-monitor-offline-amd64.tar

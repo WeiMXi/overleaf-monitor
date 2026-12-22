@@ -39,7 +39,13 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
 
 ---
 
-## Quick Start
+## Docker dashboard and collector
+
+Run `./start.sh` with Docker Compose installed. It loads the adjacent Linux AMD64 archive when available, otherwise it builds from source. Visit [local setup](http://127.0.0.1:8766/setup). Enter the editor URL, choose **在网页中登录 Overleaf**, then **打开 Overleaf 登录窗口**. Check the Chromium address bar, sign in on Overleaf, return to the project list and click **完成登录并开始监控**. No host Python or manual cookie transfer is needed. Compose starts a separate temporary-browser service using the same image without a database mount. Its noVNC display uses a private Unix socket and expires after ten minutes. Upgrade the Compose file with the image. For sign-in providers requiring a local browser, the optional cookie import and local Playwright helper remain available.
+
+The collector resumes on restart and syncs recent history every 30 minutes (120 updates, 60 diffs per run). Renew expired sessions or stop and forget login in settings. The dashboard has no password. Keep it on trusted localhost. Login data is plaintext in `data/.session/config.json` (0600). Never share the data directory. Click **添加项目** to monitor additional projects concurrently. Leave the name blank to detect it from the editor. A manual name takes precedence. Each has its own database, browser and session under `data/projects/<project-id>/`. Reusing a login creates an independent copy. Forgetting a login only clears that project's copy. Click a project card to switch views, keeping the time range. The first project keeps its original database and login paths. Set `OVERLEAF_DATA_DIR` or `DASHBOARD_PORT` before startup to change defaults. Stop with `docker compose down`. Rebuild source changes with `docker compose up -d --build`.
+
+## Quick Start without Docker
 
 ### 1. Install Dependencies
 

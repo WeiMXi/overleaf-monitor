@@ -1,0 +1,51 @@
+services:
+  dashboard:
+    build: .
+    depends_on:
+      login:
+        condition: service_healthy
+    image: overleaf-monitor:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8766}:8765"
+    volumes:
+      - bridge:/bridge:ro
+      - "${OVERLEAF_DATA_DIR:-./data}:/data"
+    user: "${DASHBOARD_UID:-1000}:${DASHBOARD_GID:-1000}"
+    init: true
+    shm_size: 512m
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+  login:
+    image: overleaf-monitor:local
+    pull_policy: never
+    command: ["python", "browser_login.py"]
+    restart: unless-stopped
+    environment:
+      DISPLAY: ":99"
+    user: "${DASHBOARD_UID:-1000}:${DASHBOARD_GID:-1000}"
+    init: true
+    shm_size: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    volumes:
+      - bridge:/bridge
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/bridge/control').is_socket()"]
+      interval: 10s
+      start_period: 3s
+      timeout: 3s
+volumes:
+  bridge:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: mode=1777,size=1m

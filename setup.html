@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; form-action 'none'; base-uri 'none'">
+<title>连接 Overleaf · 监控设置</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0,#123337,transparent 55%),#09111e;color:#ecf5fa;font:15px/1.65 system-ui,sans-serif;color-scheme:dark}
+main{width:min(640px,93%);margin:6vh auto}article{margin:18px auto;padding:clamp(18px,5vw,36px);border:1px solid #28384f;border-radius:20px;background:#101c2cee;box-shadow:0 24px 60px #0003}
+a,output{color:#65e2c2;text-decoration:none}h1{font-size:25px;margin:0}label{display:block;font-weight:600;margin:22px 0 7px}
+input,textarea,button,select{font:inherit;border:1px solid #345066;border-radius:9px;padding:10px 14px;background:#0a1524;color:inherit}
+input,textarea,select{width:100%}textarea{resize:vertical;font:14px/1.5 monospace}button{cursor:pointer;font-weight:600}button:disabled{opacity:.5;cursor:wait}
+button:hover,textarea:focus,input:focus{border-color:#51dcbe}button[value=open],button[value=start],#finish{background:#59e1be;color:#072622}
+p,small,details{color:#a7bbd0;font-size:14px}summary{cursor:pointer;color:#bed8f2}code{overflow-wrap:anywhere}footer{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}
+output{display:block;margin-top:14px}#forget{color:#ffa5ae;margin-left:auto}#status{font-size:14px;color:#7cdcc5}
+[hidden]{display:none!important}
+dialog{width:min(1240px,98vw);background:#101c2c;border:1px solid #345066;border-radius:14px;color:inherit;padding:14px}
+dialog::backdrop{background:#030b16ed}
+#screen{height:min(66vw,70vh,800px);background:#050b14;overflow:hidden}
+dialog footer{align-items:center;margin-top:10px}#notice{flex:1;min-width:180px}
+</style>
+<main>
+<a href="/">← 返回看板</a>
+<article>
+<h1>连接 Overleaf</h1>
+<div id="status">正在读取配置…</div>
+<form autocomplete="off">
+<label for="name">项目名称（可选）</label>
+<input id="name" maxlength="64" placeholder="留空自动获取 Overleaf 项目名称">
+<label for="url">项目地址</label>
+<input id="url" type="url" required placeholder="https://www.overleaf.com/project/…">
+<p id="hint">复制你有权访问的项目编辑器地址。</p>
+<div id="source">
+<label for="reuse">登录方式</label>
+<select id="reuse"><option value="browser">在网页中登录 Overleaf</option><option value="">手动导入 Cookie</option></select>
+</div>
+<p id="instructions">点击下方按钮，在容器的临时 Chromium 窗口中登录 Overleaf。确认后保存当前项目的登录状态，重启后自动恢复。登录信息以明文保存在本机数据目录，请勿分享。</p>
+<div id="credentials" hidden>
+<label for="cookies">登录 Cookie</label>
+<textarea id="cookies" spellcheck="false" rows="4" autocomplete="off" placeholder="name=value; name2=value2 或 Cookie JSON"></textarea>
+<input type="file" aria-label="导入 Cookie 文件" id="file" accept=".json,.txt">
+<p>仅导入本人 Overleaf 站点的 Cookie。验证成功后，启动操作会将登录信息以明文保存在本机数据目录的 .session 中。请勿分享该目录。</p>
+</div>
+<details><summary>其他登录方式</summary>
+<p>在浏览器中<a href="https://www.overleaf.com/login" target="_blank" rel="noopener noreferrer">登录 Overleaf</a> 并打开项目。可粘贴该项目请求中的 Cookie 值，或上传只包含 Overleaf 的 Cookie JSON 数组。</p>
+<p>本机已安装项目的 Playwright 环境时，也可在项目目录运行 <code id="helper"></code>，在弹出的独立浏览器登录，按终端提示确认后直接启动监控。</p></details>
+<footer>
+<button value="open">打开 Overleaf 登录窗口</button><button value="test" hidden>测试连接</button><button value="start" hidden>验证并启动</button>
+<button id="forget" value="forget" formnovalidate hidden>停止并清除登录</button>
+</footer>
+<output role="status"></output>
+</form>
+</article>
+</main>
+<dialog id="desktop" aria-label="Overleaf 登录">
+  <div style="margin-bottom:10px">临时浏览器 · 请核对浏览器地址栏，完成登录后回到 Overleaf 项目页。窗口将在 10 分钟后关闭。</div>
+  <div id="screen"></div>
+  <footer><output id="notice" role="status"></output><button id="cancel">取消</button><button id="finish">完成登录并开始监控</button></footer>
+</dialog>
+<script>
+const $ = s => document.querySelector(s);
+const out = $('output');
+$('#helper').textContent = '.venv/bin/python login.py --port ' + (location.port || 80);
+const key = new URLSearchParams(location.search).get('project') || 'main';
+const adding = key === 'new';
+if (/^(new|[a-f0-9]{24})$/.test(key)) $('#helper').textContent += ' --project ' + key;
+const home = id => id === 'main' ? '/' : '/?project=' + encodeURIComponent(id);
+if (adding) $('h1').textContent = '添加项目';
+$('#reuse').onchange = () => {
+  const browser = $('#reuse').value === 'browser';
+  $('#credentials').hidden = !!$('#reuse').value;
+  $('#instructions').hidden = !browser;
+  $('[value=open]').hidden = !browser;
+  $('[value=test]').hidden = $('[value=start]').hidden = browser;
+};
+fetch('/api/setup?project=' + encodeURIComponent(adding ? 'main' : key)).then(r=>r.json()).then(info=>{
+  for (const p of info.projects.filter(p => p.configured)) {
+    $('#reuse').add(new Option('复用登录 · ' + (p.name || p.url.slice(-8)), p.id));
+  }
+
+  if (adding) {
+    $('#status').textContent = '新项目将独立统计，其他项目继续运行';
+    if ($('#reuse').options.length > 2) {
+      $('#reuse').selectedIndex = 2;
+      $('#reuse').onchange();
+    }
+    return;
+  }
+  $('main > a').href = home(key);
+  $('#name').value = info.alias;
+  if (!info.alias && info.name) $('#name').placeholder = '自动获取 · ' + info.name;
+  $('#url').readOnly = !!info.url;
+  $('#url').value = info.url;
+  $('#status').textContent = info.status + ' · 历史记录 ' + info.history;
+  $('#forget').hidden = !info.configured;
+  if(info.url) $('#hint').textContent='此地址已绑定当前项目。要监控其他项目，请返回看板点击「添加项目」。';
+}).catch(()=>out.textContent='无法加载配置');
+$('#file').onchange = async e=>{
+  const f=e.target.files[0];
+  if(!f) return;
+  if(f.size>60000) {out.textContent='文件过大，请仅导入 Overleaf 的 Cookie';return;}
+  $('#cookies').value=await f.text();
+};
+let token, viewer, sessionConnected;
+const desktop = $('#desktop');
+async function remote(action, keepalive=false) {
+  const res = await fetch('/api/setup', {method:'POST', headers:{'Content-Type':'application/json'}, keepalive,
+    body:JSON.stringify({action, token, project:key, name:$('#name').value, url:$('#url').value})});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message);
+  return data;
+}
+function closeWindow(cancel=true) {
+  if (token && cancel) remote('cancel', true).catch(()=>{});
+  token = null;
+  if (viewer && viewer === sessionConnected) viewer.disconnect();
+  viewer = sessionConnected = null;
+  desktop.close();
+}
+$('#cancel').onclick = () => closeWindow();
+desktop.oncancel = () => closeWindow();
+$('#finish').onclick = async () => {
+  $('#notice').textContent = '正在验证项目权限…';
+  $('#finish').disabled = $('#cancel').disabled = true;
+  try {
+    const result = await remote('finish');
+    closeWindow(false);
+    location.replace(home(result.project));
+  } catch(err) { $('#notice').textContent = err.message; }
+  finally { $('#finish').disabled = $('#cancel').disabled = false; }
+};
+async function openWindow() {
+  out.textContent = '正在启动临时浏览器…';
+  const {default:RFB} = await import('/novnc/core/rfb.js');
+  token = (await remote('open')).token;
+  desktop.showModal();
+  $('#notice').textContent = '正在连接…';
+  const session = new RFB($('#screen'), 'ws://' + location.host + '/display/' + token, {shared:false});
+  viewer = session;
+  viewer.scaleViewport = true;
+  viewer.resizeSession = false;
+  session.addEventListener('connect', () => {
+    $('#notice').textContent = '请在上方浏览器中操作';
+    sessionConnected = session;
+    session.focus();
+  });
+  session.addEventListener('disconnect', () => {
+    if (sessionConnected === session) sessionConnected = null;
+    if (viewer === session && token) $('#notice').textContent = '连接已断开，请取消并重试';
+  });
+  out.textContent = '';
+}
+$('form').onsubmit = async e=>{
+  e.preventDefault();
+  const action=e.submitter?.value || ($('[value=open]').hidden ? 'test' : 'open');
+  if(action==='forget' && !confirm('仅停止此项目并删除其登录信息？已采集的数据会保留。')) return;
+  if(action!=='forget' && !$('#reuse').value && !$('#cookies').value.trim()){out.textContent='请填写登录 Cookie 或选择文件';return;}
+  const buttons=document.querySelectorAll('button');
+  buttons.forEach(b=>b.disabled=true);
+  out.textContent=action==='forget'?'正在停止…':'正在验证项目访问权限…';
+  try {
+    if (action === 'open') {
+      try { await openWindow(); } catch(err) { closeWindow(); out.textContent = err.message; }
+      return;
+    }
+    const res=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(action==='forget'?{action,project:key}:{action,project:key,name:$('#name').value,reuse:$('#reuse').value,url:$('#url').value,cookies:$('#reuse').value?'':$('#cookies').value})});
+    const data=await res.json();
+    out.textContent=data.message;
+    if(res.ok && action!=='test'){ $('form').reset(); location.replace(home(data.project)); }
+  } catch {out.textContent='请求失败，请检查服务和文件大小';}
+  finally {buttons.forEach(b=>b.disabled=false);}
+};
+window.addEventListener('pagehide',()=> { if (token) closeWindow(); $('form').reset(); });
+</script>
+</html>
