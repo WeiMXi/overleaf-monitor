@@ -17,11 +17,11 @@
 - **薛定谔的导师审稿**：导师周一早上豪迈地说“今天一定帮你仔细改一遍”。你等了一万年，到了周五晚上，导师终于上线了——在 `abstract.tex` 第 14 行停留了 **2.3 秒**，然后优雅地关掉了标签页。没有证据？现在你的 SQLite 里精确到毫秒。
 - **量子态的合作者**：群里大家纷纷表示“正在全力推进 Section 3”，结果打开实时光标一看，三个人的光标齐刷刷停在 `Introduction` 第 1 行已经 48 小时没动过。
 - **深夜作息大揭秘**：到底是谁总在凌晨 3:14 偷偷把你的 `\ref{eq:1}` 删了？7×24 写作节律热力图让你一眼识破谁是阴间战神、谁是养生早起党。
-- **投稿前的贡献度终极审判**：谁写了 1400 行、谁删了 300 行、谁在 `git blame` 里留存了 60% 的最终正文、谁只在致谢里改了一个逗号？用数据说话，公平公正，童叟无欺。
+- **投稿前的贡献度终极审判**：谁写了 1400 行、谁删了 300 行、谁在 `git blame` 里留存了 60% 的最终正文、谁只在致谢里改了一个逗号？看板里的成员贡献占比图帮你用数据说话，公平公正，童叟无欺。
 
-**Overleaf Monitor（论文的监视者）** 是一个轻量、被动的 Overleaf 协作遥测与贡献量化工具：通过 Playwright 静默观测你已登录的 Overleaf 项目页面，把成员上下线、实时光标位置、Git / 历史修订贡献统统记进 SQLite，并附带一个零依赖的暗色科研遥测看板。
+**Overleaf Monitor（论文的监视者）** 是一个轻量、被动的 Overleaf 协作遥测与贡献量化工具：通过 Playwright 静默观测你已登录的 Overleaf 项目页面，把成员上下线、实时光标位置、Git / 历史修订贡献统统记进 SQLite，并附带一个零依赖的暗色科研遥测看板——既支持 **Docker 一键拉起（自带网页内登录 + 多项目同时守望）**，也支持本地 Python 轻量运行。
 
-> **正经的合规声明**：本工具仅**被动监听**你拥有合法访问权限的 Overleaf 项目页面事件，不导出 Cookie、不绕过身份验证，也不主动向 Overleaf 发送任何协作协议指令。请仅用于你自己的合作项目，切勿用于未经授权的监控。
+> **正经的合规声明**：本工具仅**被动监听**你拥有合法访问权限的 Overleaf 项目页面事件，不绕过身份验证，也不主动向 Overleaf 发送任何协作协议指令。请仅在可信本机运行并用于你自己的合作项目，切勿将看板暴露到公网或泄露本地会话目录。
 
 ---
 
@@ -38,40 +38,71 @@
 - **实时深渊守望者（`overleaf_presence_monitor.py`）**
   - 原生解码 Overleaf 线上实际使用的 **Socket.IO v0.9**（`/socket.io/1/websocket/...`），同时兼容 Socket.IO v2–v4 与 HTTP 长轮询。
   - 精准捕获 `clientTracking.getConnectedUsers`、`clientTracking.clientUpdated`、`clientTracking.clientDisconnected`，自动追踪多标签页会话，并将内部 `doc_id` 翻译为真实 `.tex` / `.bib` 文件路径与行列号。
-  - 内置健康检查、断线自动重连、登录等待保护（不会在你输密码输到一半时刷新页面）与滑动窗口去重。
+  - 自动剔除监控器自身会话（再也不会“自己监视自己，以为有人上线白高兴一场”），断线重连自动对齐陈旧会话，过滤孤儿断线事件。
   - 默认写入 **SQLite（WAL 并发读写模式）**，支持可选 JSONL 与 `--anonymize` 脱敏模式。
 - **法兰不死队贡献清算官（`git_contributions.py`）**
   - **Git 模式**：自动 `git clone` / `git fetch` 拉取 Overleaf Git Bridge（`https://git.overleaf.com/<project_id>`）或任意 GitHub/GitLab/本地镜像仓库，解析全量 `git log --numstat`，并对当前文本文件跑 `git blame` 统计**最终留存行数（Surviving Lines）**。
   - **Overleaf Web History 自动回退**：没开会员、用不了 Git Bridge？完全不慌！自动复用本地登录态调用 `/project/<id>/updates` 和 `/project/<id>/diff`，照样算出每个人的增删行数与字符数。
   - 支持 `--all` 拉取全部可用历史，自带 SQLite 增量缓存，跑过一次之后再同步只需几秒钟。
+- **Docker 一键营地 & 多项目并行守望（`start.sh`、`compose.yaml`、`collector.py`）**
+  - 无需在宿主机配 Python 或手动抠 Cookie：一键启动双容器，内置**隔离的临时 Chromium + noVNC 网页登录窗口**（私有 Unix 套接字通信、不挂载数据库、10 分钟自动焚毁）。
+  - **多项目同时看守**：同时挂着 3 篇论文？在看板点一下「＋ 添加项目」，每个项目独立进程、独立 SQLite、独立登录态，切换查看互不打扰。
+  - 后台每 30 分钟自动同步一次近期修订历史（默认每轮最多 120 条更新、60 个文件 diff），容器重启后自动续上守望。
 - **零依赖暗色遥测看板（`dashboard.py` + `dashboard.html`）**
   - 纯 Python 标准库后端 + 无任何外部 CDN 的前端页面，断网也能丝滑打开。
-  - 顶部 KPI、可点击联动的成员卡片、本地时区活跃时间线、7×24 写作节律热力图、贡献排行榜、按文件归属占比、可搜索的实时事件流一应俱全。
+  - 项目总览卡片、顶部 KPI、可点击联动的成员卡片、本地时区活跃时间线、7×24 写作节律热力图、成员贡献占比图与排行榜、按文件归属占比、可搜索的实时事件流一应俱全。
   - 支持 `--export report.html` 一键导出**单文件静态 HTML 战报**，直接双击打开或发给合作者（请酌情考虑群内气氛）。
 
 ---
 
-## Docker 一键启动
+## Docker 一键启动（推荐）
 
-安装 Docker 和 Compose v2，进入项目目录或解压后的 Linux AMD64 离线包目录，执行：
+装好 Docker 和 Docker Compose v2，进入项目目录（或解压后的 Linux AMD64 离线包目录），一行命令点火传火：
 
-```sh
+```bash
 ./start.sh
 ```
 
-脚本优先导入同目录的离线镜像，没有镜像时从源码构建。用普通用户启动，确保该用户可访问 Docker。打开 [首次配置](http://127.0.0.1:8766/setup)，输入本人有权访问的 Overleaf 项目编辑器地址。首个项目沿用原数据库和登录配置。
+脚本会自动检测同目录下是否有离线镜像包 `overleaf-monitor-linux-amd64.tar.gz`；有就直接导入，没有就从本地源码自动构建，然后拉起 `dashboard` 与隔离的 `login` 双容器。
 
-- **网页登录（推荐）**：选择「在网页中登录 Overleaf」，点击「打开 Overleaf 登录窗口」。核对临时 Chromium 的地址栏，在 Overleaf 官方页面完成登录，回到项目列表后点击「完成登录并开始监控」。无需在宿主机安装 Python，也无需复制 Cookie。登录服务和看板使用同一个镜像，Compose 启动两个容器，请同时更新镜像与 compose.yaml。
-- **登录窗口**：登录容器不挂载项目数据库。noVNC 通过本机看板显示浏览器，私有 Unix 套接字连接两个服务。一次只打开一个临时浏览器，10 分钟后自动关闭。确认后仅将 Overleaf 会话交给采集器验证和保存。请仅在可信本机使用，不要将看板转发到公网。若第三方登录要求使用特定浏览器或本机安全密钥，可改用下方备选方式。
-- **手动导入（可选）**：粘贴 Overleaf 请求的 Cookie 值（如 `name=value; other=value`），或上传该站点的 Cookie JSON 数组或 Playwright storage state。点击「测试连接」只验证项目历史访问权限。「验证并启动」会保存会话，开始实时采集并立即同步近期历史。此路径仅需 Docker。
-- **宿主机浏览器（可选）**：有桌面环境时可按下方步骤安装本机 Playwright，然后在项目目录执行 `.venv/bin/python login.py`。在独立窗口中登录并打开项目，再在终端确认交给本机容器。自定义端口时加 `--port 端口号`。
-- [看板](http://127.0.0.1:8766/) 每 5 秒刷新。后台每 30 分钟同步最近至多 120 条修订，每轮最多获取 60 个文件差异。登录失效时在「管理登录」更新会话。可选择「停止并清除登录」，数据库仍保留。本地清除不会撤销服务端会话。
-- **多项目**：在看板点击「＋ 添加项目」，填写编辑器地址。名称留空时连接后自动获取，手动填写的名称优先。可以复用已配置项目的登录，或为新项目重新登录。验证通过后会并行采集，切换网页不会暂停其他项目。项目总览列出在线人数和当前时段活动次数，点击项目卡片可切换详情并保留时间范围。成员筛选和搜索随切换重置。
-- 每个新增项目位于 `data/projects/<项目ID>/`，各自有数据库、项目名称和独立的登录配置。复用登录会复制一份会话，清除某个项目的登录不会清除其他副本。每个运行中的项目会启动独立浏览器，资源用量随项目数增加。可用 `.venv/bin/python login.py --project new` 在本机浏览器中添加项目。
-- 首个项目数据库位于 `data/overleaf_presence.db`，登录信息明文存放于 `data/.session/config.json`（权限 0600）。只导入本人 Overleaf 站点的 Cookie，勿分享登录文件、整个目录或提交到 Git。看板无独立密码，仅限可信本机使用，不要公开端口。已有独立采集进程时，避免对同一项目重复采集。
-- 切换数据目录或端口可运行 `OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh`。保留 SQLite 的 WAL 和 SHM 辅助文件。停止用 `docker compose down`，重启自动恢复。开发时从源码重建用 `docker compose up -d --build`。
+### 1. 首次配置与登录 Overleaf
 
-## 不使用 Docker 时的快速上手
+打开 [http://127.0.0.1:8766/setup](http://127.0.0.1:8766/setup)，粘贴你有权访问的 Overleaf 项目编辑器网址，任选一种登录方式：
+
+- **网页内直接登录（最省心）**：选择「在网页中登录 Overleaf」→ 点击「打开 Overleaf 登录窗口」。核对临时 Chromium 的地址栏，在 Overleaf 官方页面正常登录并回到项目列表，点击「完成登录并开始监控」即可。
+- **手动导入 Cookie（备选）**：粘贴 Overleaf 请求的 `Cookie` 头（如 `name=value; ...`）或上传 Cookie JSON / Playwright storage state，点击「测试连接」验证后即可启动。
+- **宿主机浏览器登录（适合特殊 SSO / 硬件密钥）**：按下方步骤装好本机 Playwright 后，运行 `.venv/bin/python login.py`（自定义端口加 `--port <端口>`），在本机窗口登录完成并交给容器即可。
+
+启动后访问 [http://127.0.0.1:8766/](http://127.0.0.1:8766/)，看板每 5 秒自动刷新，后台每 30 分钟自动同步一次修订贡献。
+
+### 2. 多项目同时守望
+
+想一边盯着主论文、一边盯着回复信和组会稿？点击看板右上角 **「＋ 添加项目」**：
+
+- 项目名称可留空（连上后自动从编辑器抓取），手动填写的名称优先显示。
+- 可直接复用已有项目的登录态（独立复制，互不影响），也可为新项目单独登录。
+- 点击顶部项目卡片即可丝滑切换视图并保留当前时间范围，后台其他项目继续并行采集不中断。
+- 首个项目数据保存在 `data/overleaf_presence.db` 与 `data/.session/config.json`；新增项目各自隔离存放在 `data/projects/<项目ID>/`。
+
+### 3. 常用运维与安全提醒
+
+```bash
+# 自定义数据目录和端口
+OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
+
+# 停止容器（数据与登录态会保留，下次启动自动恢复采集）
+docker compose down
+
+# 修改源码后重新构建
+docker compose up -d --build
+```
+
+- **仅限可信本机使用**：看板没有独立密码，默认只绑定 `127.0.0.1`，请勿转发到公网。
+- **妥善保管 `data/` 目录**：登录凭证以明文存放在 `data/.session/config.json`（权限 `0600`），切勿分享 `data/` 目录或误提交到 Git。会话失效或不想再监控时，可在看板「管理登录」中更新或清除本地登录（清除登录不会删掉历史数据库）。
+
+---
+
+## 本地 Python 运行（不使用 Docker）
 
 ### 1. 安装依赖
 
@@ -163,18 +194,29 @@ overleaf-monitor/
 ├── assets/
 │   ├── cover.jpg                  # 法兰不死队风仓库封面图
 │   └── dashboard-preview.svg      # 看板效果图（伪数据）
+├── start.sh                       # Docker 一键启动脚本（优先加载本地离线镜像包）
+├── compose.yaml                   # 双容器编排（看板主服务 + 隔离 noVNC 登录服务）
+├── Dockerfile                     # 容器镜像构建文件
+├── collector.py                   # 多项目后台采集与定时历史同步调度器
+├── browser_login.py               # 隔离临时 Chromium + noVNC 网页登录服务
+├── login_bridge.py                # 看板与登录容器间的私有 Unix 套接字桥接
+├── login.py                       # 可选的宿主机浏览器登录辅助脚本
+├── setup.html                     # 网页首次配置与登录管理界面
 ├── overleaf_presence_monitor.py   # 被动 Playwright 监控脚本 + SQLite/JSONL 写入
 ├── git_contributions.py           # Git 与 Overleaf 历史贡献量化分析
 ├── dashboard.py                   # 标准库 HTTP 服务、JSON API 与静态报告导出
 ├── dashboard.html                 # 零外部依赖的交互式看板前端
+├── tests/                         # 浏览器登录与多项目托管模式冒烟测试
 ├── requirements.txt               # Python 依赖（playwright）
 ├── README.md                      # 英文主说明文档
 ├── README_zh.md                   # 中文说明文档（本文件）
-└── LICENSE                        # MIT 开源协议
+└── LICENSE                        # MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
 ---
 
-## 开源协议
+## 许可协议
 
-本项目基于 [MIT License](LICENSE) 开源。祝各位科研人早日过审，导师秒回，合作者永不咕咕。
+本项目采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）——对除 Anthropic 及其关联方/模型之外的所有个人与组织授予与 MIT 相同的宽松许可。详见 [LICENSE](LICENSE)。
+
+祝各位科研人早日过审，导师秒回，合作者永不咕咕。

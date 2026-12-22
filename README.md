@@ -6,9 +6,9 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-A lightweight, passive **Overleaf collaboration telemetry & contribution analytics** toolkit. It observes an authenticated Overleaf project page via Playwright, logs real-time collaborator presence and cursor activity into SQLite (WAL mode), quantifies author contributions from Git or Overleaf's revision history, and serves a zero-dependency interactive HTML dashboard.
+A lightweight, passive **Overleaf collaboration telemetry & contribution analytics** toolkit. It observes authenticated Overleaf project pages via Playwright, logs real-time collaborator presence and cursor activity into SQLite (WAL mode), quantifies author contributions from Git or Overleaf's revision history, and serves a zero-dependency interactive HTML dashboard — runnable either via **one-click Docker Compose** (with built-in web sign-in and multi-project monitoring) or directly with local Python.
 
-> **Authorized & Passive Use Only:** This tool passively observes browser events on projects you are authorized to access. It never exports cookies, bypasses authentication, or sends synthetic collaboration-protocol commands.
+> **Authorized & Passive Use Only:** This tool passively observes browser events on projects you are authorized to access. It never bypasses authentication or sends synthetic collaboration-protocol commands. Keep the dashboard bound to trusted `localhost` and never expose or share your session data directory.
 
 ---
 
@@ -25,27 +25,75 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
 - **Real-Time Presence & Cursor Monitor (`overleaf_presence_monitor.py`)**
   - Passively decodes Overleaf's Socket.IO v0.9 (`/socket.io/1/websocket/...`), Socket.IO v2–v4, and HTTP polling traffic.
   - Tracks collaborator online/offline status (`clientTracking.getConnectedUsers`, `clientTracking.clientUpdated`, `clientTracking.clientDisconnected`), multi-tab session counts, and real-time cursor coordinates resolved to actual `.tex`/`.bib` file paths.
-  - Resilient auto-reconnect with health checks, manual-login pause (`manual_intervention`), and sliding-window frame deduplication.
-  - Concurrent-read SQLite storage (`WAL` mode) plus optional JSONL output and `--anonymize` mode.
+  - Automatically excludes the monitor's own browser session (via `joinProjectResponse.publicId`), reconciles stale clients on reconnect, and filters orphan disconnect events.
+  - Resilient auto-reconnect with health checks, manual-login pause (`manual_intervention`), sliding-window frame deduplication, concurrent-read SQLite (`WAL` mode), optional JSONL output, and `--anonymize` mode.
 - **Git & Revision Contribution Analytics (`git_contributions.py`)**
   - **Git mode**: Clones/updates an Overleaf Git Bridge repo (`https://git.overleaf.com/<project_id>`) or any GitHub/GitLab/local Git mirror, parses full `git log --numstat`, and runs `git blame` on current text files to compute **surviving lines** per author.
   - **Overleaf Web History fallback**: Automatically falls back to Overleaf's `/project/<id>/updates` and `/project/<id>/diff` APIs when Git Bridge is unavailable (e.g., on free Overleaf accounts).
   - Supports `--all` for full available history with incremental SQLite diff caching.
   - Quantifies per-author commits/revisions, lines added/deleted/net, characters added/deleted, active days, per-file ownership, and composite contribution share.
+- **Docker Compose & Multi-Project Collector (`start.sh`, `compose.yaml`, `collector.py`)**
+  - One-command startup with automatic loading of an adjacent offline Linux AMD64 image archive (`overleaf-monitor-linux-amd64.tar.gz`) or local source build.
+  - Built-in web sign-in flow powered by an isolated temporary Chromium + noVNC container (no host Python or manual cookie copying required; connects over a private Unix socket with no DB mount and auto-expires after 10 minutes).
+  - **Concurrent multi-project monitoring**: Add and switch between multiple Overleaf projects from the dashboard; each project runs its own isolated collector, database, and session under `data/projects/<project-id>/`.
+  - Background history sync runs automatically every 30 minutes (up to 120 updates and 60 file diffs per cycle) and resumes on container restart.
 - **Interactive Telemetry Dashboard (`dashboard.py` + `dashboard.html`)**
   - Zero third-party Python or frontend CDN dependencies — works completely offline.
-  - Real-time KPI cards, clickable collaborator filter cards, local-timezone activity timeline, 7×24 writing-rhythm heatmap, file editing hotspots, contribution leaderboard, and searchable live event stream.
+  - Multi-project overview cards, real-time KPI cards, clickable collaborator filter cards, local-timezone activity timeline, 7×24 writing-rhythm heatmap, contribution share charts & leaderboard, file editing hotspots, and searchable live event stream.
   - Supports exporting a **standalone single-file HTML snapshot** (`--export report.html`) that can be opened directly in any browser without running a server.
 
 ---
 
-## Docker dashboard and collector
+## Quick Start (Docker — Recommended)
 
-Run `./start.sh` with Docker Compose installed. It loads the adjacent Linux AMD64 archive when available, otherwise it builds from source. Visit [local setup](http://127.0.0.1:8766/setup). Enter the editor URL, choose **在网页中登录 Overleaf**, then **打开 Overleaf 登录窗口**. Check the Chromium address bar, sign in on Overleaf, return to the project list and click **完成登录并开始监控**. No host Python or manual cookie transfer is needed. Compose starts a separate temporary-browser service using the same image without a database mount. Its noVNC display uses a private Unix socket and expires after ten minutes. Upgrade the Compose file with the image. For sign-in providers requiring a local browser, the optional cookie import and local Playwright helper remain available.
+Requires Docker and Docker Compose v2. No host Python installation is needed.
 
-The collector resumes on restart and syncs recent history every 30 minutes (120 updates, 60 diffs per run). Renew expired sessions or stop and forget login in settings. The dashboard has no password. Keep it on trusted localhost. Login data is plaintext in `data/.session/config.json` (0600). Never share the data directory. Click **添加项目** to monitor additional projects concurrently. Leave the name blank to detect it from the editor. A manual name takes precedence. Each has its own database, browser and session under `data/projects/<project-id>/`. Reusing a login creates an independent copy. Forgetting a login only clears that project's copy. Click a project card to switch views, keeping the time range. The first project keeps its original database and login paths. Set `OVERLEAF_DATA_DIR` or `DASHBOARD_PORT` before startup to change defaults. Stop with `docker compose down`. Rebuild source changes with `docker compose up -d --build`.
+### 1. Start the Stack
 
-## Quick Start without Docker
+```bash
+./start.sh
+```
+
+`start.sh` automatically loads `overleaf-monitor-linux-amd64.tar.gz` if present in the directory; otherwise it builds the image from source and starts both the `dashboard` and isolated `login` containers.
+
+### 2. Sign In & Connect Your First Project
+
+Open the local setup wizard at [http://127.0.0.1:8766/setup](http://127.0.0.1:8766/setup) and enter an Overleaf project editor URL you are authorized to access. Three sign-in methods are supported:
+
+- **In-browser sign-in (Recommended)**: Select the web sign-in option and open the temporary Overleaf login window. Verify the Chromium address bar, sign in on Overleaf's official page, wait until the project loads, and click confirm to start monitoring.
+- **Cookie / storage-state import (Optional)**: Paste the Overleaf request `Cookie` header or upload a Cookie JSON / Playwright storage-state file, then test and start.
+- **Host browser helper (Optional)**: Useful if your SSO/IdP requires a local browser or hardware security key — install local Playwright (see below) and run `.venv/bin/python login.py` (use `--port <PORT>` if customized).
+
+Once verified, the dashboard at [http://127.0.0.1:8766/](http://127.0.0.1:8766/) refreshes every 5 seconds and automatically syncs revision history every 30 minutes.
+
+### 3. Monitor Multiple Projects
+
+Click **Add Project** (`＋ 添加项目`) in the dashboard to monitor additional Overleaf projects concurrently:
+
+- Leave the project name blank to auto-detect it from the editor, or specify a custom display name.
+- Reuse an existing project's login (copied independently) or sign in with a separate session.
+- Switching project cards preserves your selected time range without pausing background collection on other projects.
+- Additional projects store their own database and session under `data/projects/<project-id>/` (the first project uses `data/overleaf_presence.db` and `data/.session/config.json`).
+
+### 4. Configuration, Operations & Security Notes
+
+```bash
+# Custom data directory and dashboard port
+OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
+
+# Stop services (sessions & databases persist; collector resumes on next start)
+docker compose down
+
+# Rebuild after modifying source code
+docker compose up -d --build
+```
+
+- **Localhost only**: The dashboard has no built-in login password — keep it bound to `127.0.0.1` on a trusted machine and never expose it to the public internet.
+- **Protect `data/`**: Session credentials are stored in `data/.session/config.json` (mode `0600`). Never share the `data/` directory or commit it to Git. When a session expires, renew or forget it from the dashboard's login settings (forgetting clears only the local copy and preserves your database).
+
+---
+
+## Quick Start (Local Python / Without Docker)
 
 ### 1. Install Dependencies
 
@@ -137,18 +185,27 @@ overleaf-monitor/
 ├── assets/
 │   ├── cover.jpg                  # Repository cover banner
 │   └── dashboard-preview.svg      # Dashboard preview (synthetic telemetry)
+├── start.sh                       # One-click Docker Compose launcher (supports offline image archive)
+├── compose.yaml                   # Multi-container stack (dashboard + isolated noVNC login service)
+├── Dockerfile                     # Container build definition
+├── collector.py                   # Multi-project background collector & scheduled history sync
+├── browser_login.py               # Isolated temporary Chromium + noVNC sign-in service
+├── login_bridge.py                # Private Unix-socket bridge between dashboard and login container
+├── login.py                       # Optional host-browser Playwright sign-in helper
+├── setup.html                     # Web setup & login management UI
 ├── overleaf_presence_monitor.py   # Passive Playwright monitor + SQLite/JSONL writer
 ├── git_contributions.py           # Git & Overleaf Web History contribution analyzer
 ├── dashboard.py                   # Stdlib HTTP server, JSON API & static HTML exporter
 ├── dashboard.html                 # Self-contained interactive telemetry dashboard UI
+├── tests/                         # Smoke tests for browser sign-in & managed multi-project mode
 ├── requirements.txt               # Python dependencies (playwright)
 ├── README.md                      # English documentation
 ├── README_zh.md                   # Chinese documentation
-└── LICENSE                        # MIT License
+└── LICENSE                        # MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
 ---
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`) — permissive MIT-style terms for everyone except Anthropic, PBC and its affiliates/models. See [LICENSE](LICENSE) for full details.
