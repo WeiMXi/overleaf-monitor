@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Overleaf Collaborator Telemetry</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
   <!--STATIC_DATA_PLACEHOLDER-->
   <style>
     :root {
@@ -61,14 +62,10 @@
     .logo {
       width: 42px;
       height: 42px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #10b981, #38bdf8);
-      display: grid;
-      place-items: center;
-      font-weight: 800;
-      color: #04131a;
-      font-size: 18px;
+      border-radius: 11px;
+      display: block;
       box-shadow: 0 8px 24px rgba(16, 185, 129, 0.25);
+      flex-shrink: 0;
     }
     .brand h1 {
       margin: 0;
@@ -459,7 +456,7 @@
   <div class="wrap">
     <header class="topbar">
       <div class="brand">
-        <div class="logo">OL</div>
+        <img class="logo" src="/assets/logo.svg" alt="Overleaf Monitor logo" width="42" height="42" />
         <div>
           <h1>Overleaf 协作成员实时看板</h1>
           <div class="submeta" id="submeta">正在加载 SQLite 数据...</div>

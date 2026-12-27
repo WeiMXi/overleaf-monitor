@@ -527,6 +527,11 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
 
             if parsed.path == "/healthz":
                 return self._send_bytes(b'{"status":"ok"}', "application/json")
+            if parsed.path in ("/assets/logo.svg", "/favicon.ico"):
+                logo_file = html_path.with_name("assets") / "logo.svg"
+                if logo_file.is_file():
+                    return self._send_bytes(logo_file.read_bytes(), "image/svg+xml; charset=utf-8")
+                return self.send_error(404)
 
             # Keycloak OIDC auth endpoints
             if auth and parsed.path == "/auth/login":
