@@ -84,6 +84,7 @@ class KeycloakConfig:
     default_max_projects: int
     session_ttl_seconds: int
     scopes: str = "openid profile email"
+    required_client_role: str = ""
 
     @classmethod
     def from_env(cls) -> "KeycloakConfig":
@@ -121,6 +122,7 @@ class KeycloakConfig:
             client_id=client_id,
             client_secret=os.environ.get("KEYCLOAK_CLIENT_SECRET", "").strip(),
             public_base_url=os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/"),
+            required_client_role=os.getenv("KEYCLOAK_REQUIRED_CLIENT_ROLE", "").strip(),
             admin_role=os.environ.get("KEYCLOAK_ADMIN_ROLE", "overleaf-admin").strip(),
             admin_users=admin_users,
             allow_self_registration=allow_reg,
@@ -182,6 +184,7 @@ class UserStore:
         email: str | None,
         grant_admin: bool,
         allow_self_registration: bool,
+        client_roles_only: bool = False,
     ) -> tuple[dict[str, Any] | None, str | None]:
         """Create or update a user on OIDC login. Returns (user, error_reason)."""
         now = utc_now()
@@ -189,7 +192,7 @@ class UserStore:
             existing = conn.execute("SELECT * FROM users WHERE sub = ?", (sub,)).fetchone()
             if existing is None:
                 total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-                is_first = total_users == 0
+                is_first = total_users == 0 and not client_roles_only
                 if not is_first and not grant_admin and not allow_self_registration:
                     return None, "当前系统已关闭自动注册，请联系管理员开通账号"
                 role = "admin" if (is_first or grant_admin) else "user"
@@ -207,6 +210,8 @@ class UserStore:
             if not existing["enabled"]:
                 return None, "该账号已被管理员禁用"
             new_role = "admin" if grant_admin else existing["role"]
+            if client_roles_only and not grant_admin:
+                new_role = "user"
             conn.execute(
                 """
                 UPDATE users
@@ -427,34 +432,47 @@ class KeycloakAuth:
         display_name = str(userinfo.get("name") or username).strip()
         email = str(userinfo.get("email") or "").strip() or None
 
-        # Collect roles from access_token / id_token / userinfo
-        roles: set[str] = set()
-        for claims in (
-            _decode_jwt_payload_unverified(access_token),
-            _decode_jwt_payload_unverified(id_token),
-            userinfo,
-        ):
-            realm_roles = (claims.get("realm_access") or {}).get("roles") or []
-            if isinstance(realm_roles, list):
-                roles.update(str(r) for r in realm_roles)
-            res_roles = ((claims.get("resource_access") or {}).get(self.cfg.client_id) or {}).get("roles") or []
-            if isinstance(res_roles, list):
-                roles.update(str(r) for r in res_roles)
-            top_roles = claims.get("roles") or []
-            if isinstance(top_roles, list):
-                roles.update(str(r) for r in top_roles)
+        if self.cfg.required_client_role:
+            # Only inspect this client's roles in the server-to-server token response.
+            claims = _decode_jwt_payload_unverified(access_token)
+            resources = claims.get("resource_access")
+            client = resources.get(self.cfg.client_id) if isinstance(resources, dict) else None
+            assigned = client.get("roles") if isinstance(client, dict) else None
+            if not isinstance(assigned, list):
+                assigned = []
+            grant_admin = bool(self.cfg.admin_role and self.cfg.admin_role in assigned)
+            if not grant_admin and self.cfg.required_client_role not in assigned:
+                return None, "未授予访问权限", "/"
+        else:
+            # Collect roles from access_token / id_token / userinfo
+            roles: set[str] = set()
+            for claims in (
+                _decode_jwt_payload_unverified(access_token),
+                _decode_jwt_payload_unverified(id_token),
+                userinfo,
+            ):
+                realm_roles = (claims.get("realm_access") or {}).get("roles") or []
+                if isinstance(realm_roles, list):
+                    roles.update(str(r) for r in realm_roles)
+                res_roles = ((claims.get("resource_access") or {}).get(self.cfg.client_id) or {}).get("roles") or []
+                if isinstance(res_roles, list):
+                    roles.update(str(r) for r in res_roles)
+                top_roles = claims.get("roles") or []
+                if isinstance(top_roles, list):
+                    roles.update(str(r) for r in top_roles)
 
-        grant_admin = (
-            (bool(self.cfg.admin_role) and self.cfg.admin_role in roles)
-            or username.lower() in self.cfg.admin_users
-            or (email is not None and email.lower() in self.cfg.admin_users)
-        )
+            grant_admin = (
+                (bool(self.cfg.admin_role) and self.cfg.admin_role in roles)
+                or username.lower() in self.cfg.admin_users
+                or (email is not None and email.lower() in self.cfg.admin_users)
+            )
         user, err = self.users.upsert_on_login(
             sub=sub,
             username=username,
             display_name=display_name,
             email=email,
             grant_admin=grant_admin,
+            client_roles_only=bool(self.cfg.required_client_role),
             allow_self_registration=self.cfg.allow_self_registration,
         )
         return user, err, pending["next"]

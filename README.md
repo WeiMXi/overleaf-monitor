@@ -263,3 +263,14 @@ disable request-body logging and forward WebSocket upgrades. No clipboard sync
 is enabled. For a configured HTTPS OVERLEAF_BASE_URL using external SSO, set
 LOGIN_SSO_ORIGINS to a comma-separated list of exact trusted HTTPS origins
 (e.g. https://sso.example.org). Leave it empty for same-origin login.
+
+### Optional client-role gate
+
+Set KEYCLOAK_REQUIRED_CLIENT_ROLE=monitor-user and KEYCLOAK_ADMIN_ROLE=monitor-admin
+to admit only users with either client role. Map roles to
+`resource_access.<client-id>.roles` in the access token using a dedicated
+Keycloak mapper. With this gate enabled, realm roles, global roles, username
+overrides and automatic first-user promotion are ignored. Existing sessions
+remain valid until expiry. Roles are synchronized at login. Local account
+disablement and registration restrictions still apply. Leave the required
+role unset to preserve the default behavior.
