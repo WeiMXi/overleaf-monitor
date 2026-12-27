@@ -46,6 +46,7 @@
   - 支持 `--all` 拉取全部可用历史，自带 SQLite 增量缓存，跑过一次之后再同步只需几秒钟。
 - **Docker 一键营地 & 多项目并行守望（`start.sh`、`compose.yaml`、`collector.py`）**
   - 无需在宿主机配 Python 或手动抠 Cookie：一键启动双容器，内置**隔离的临时 Chromium + noVNC 网页登录窗口**（私有 Unix 套接字通信、不挂载数据库、10 分钟自动焚毁）。
+  - **支持自托管 Overleaf**：除官方 `overleaf.com` 外，直接支持任意自定义域名、端口、局域网 HTTP 地址及子路径部署（如 `https://overleaf.lab.edu/project/<id>` 或 `https://tex.example.com/overleaf/project/<id>`）。
   - **多项目同时看守**：同时挂着 3 篇论文？在看板点一下「＋ 添加项目」，每个项目独立进程、独立 SQLite、独立登录态，切换查看互不打扰。
   - 后台每 30 分钟自动同步一次近期修订历史（默认每轮最多 120 条更新、60 个文件 diff），容器重启后自动续上守望。
 - **Telegram & SMTP 定时传书（`notifier.py` + `notifications.html`）**
@@ -95,8 +96,8 @@
 ### 3. 常用运维与安全提醒
 
 ```bash
-# 自定义数据目录和端口
-OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
+# 自定义数据目录、端口，或默认自托管 Overleaf 站点地址
+OVERLEAF_BASE_URL=https://overleaf.example.com OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
 
 # 停止容器（数据与登录态会保留，下次启动自动恢复采集）
 docker compose down

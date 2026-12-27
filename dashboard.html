@@ -705,7 +705,14 @@
       const stateDot = meta.monitor_state === 'connected' ? 'online'
         : (meta.monitor_state === 'refreshing' ? 'warn' : 'err');
       const proj = meta.project_url
-        ? `<a href="${esc(meta.project_url)}" target="_blank" rel="noreferrer">${esc(meta.project_url.replace('https://www.overleaf.com/project/', 'Project '))}</a>`
+        ? `<a href="${esc(meta.project_url)}" target="_blank" rel="noreferrer">${esc(
+            (() => {
+              const m = String(meta.project_url).match(/^(https?:\/\/([^/?#]+).*?)\/project\/([0-9a-f]{24})/i);
+              if (!m) return meta.project_url;
+              const isOfficial = /^(www\.)?overleaf\.com$/i.test(m[2]);
+              return isOfficial ? `Project ${m[3]}` : `${m[2]} · ${m[3].slice(0, 8)}`;
+            })()
+          )}</a>`
         : '未检测到项目链接';
       const modeTag = window.__STATIC_DASHBOARD_DATA__ ? '<span class="pill amber">静态快照</span>' : '';
       document.getElementById('submeta').innerHTML = `

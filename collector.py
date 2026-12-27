@@ -8,23 +8,39 @@ import sqlite3
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
 
 from git_contributions import history_from_page, load_cached_commit_ids, save_contributions
 from overleaf_presence_monitor import Monitor, SQLiteStore
 
-BASE = "https://www.overleaf.com"
+BASE = os.environ.get("OVERLEAF_BASE_URL", "https://www.overleaf.com").strip().rstrip("/") or "https://www.overleaf.com"
+_PROJECT_RE = re.compile(r"^(https?://[^/?#]+(?:/[^?#]*?)?)/project/([0-9a-f]{24})/?(?:[?#].*)?$", re.I)
 
 
 def project_url(value):
-    match = re.fullmatch(r"https://(?:www\.)?overleaf\.com/project/([0-9a-f]{24})/?(?:[?#].*)?", value.strip())
+    match = _PROJECT_RE.fullmatch(value.strip())
     if not match:
-        raise ValueError("请填写 Overleaf 编辑器的项目地址")
-    return BASE + "/project/" + match[1]
+        raise ValueError("请填写 Overleaf 编辑器的项目地址（如 https://www.overleaf.com/project/<24位ID> 或自托管地址）")
+    base = match[1].rstrip("/")
+    parsed = urlsplit(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("项目地址必须以 http:// 或 https:// 开头")
+    return f"{base}/project/{match[2].lower()}"
 
 
-def cookies_from(text):
+def base_url_for_project(url):
+    match = _PROJECT_RE.fullmatch(url.strip())
+    if match:
+        return match[1].rstrip("/")
+    parsed = urlsplit(url.strip())
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return BASE
+
+
+def cookies_from(text, target_url=None):
     text = text.strip()
     if text.startswith(("[", "{")):
         items = json.loads(text)
@@ -33,16 +49,23 @@ def cookies_from(text):
     else:
         pairs = re.sub(r"(?i)^cookie:\s*", "", text).split(";")
         items = [dict(zip(("name", "value"), pair.strip().split("=", 1))) for pair in pairs if pair.strip()]
+    base = base_url_for_project(target_url) if target_url else BASE
+    parsed = urlsplit(base)
+    target_host = (parsed.hostname or "").lower()
+    is_https = parsed.scheme == "https"
     cookies = {}
     for item in items:
-        if item.get("domain", "").lstrip(".") not in ("", "overleaf.com", "www.overleaf.com"):
-            continue
+        domain = str(item.get("domain", "")).lstrip(".").lower()
+        if domain and target_host:
+            if target_host != domain and not target_host.endswith("." + domain):
+                continue
         name, value = item["name"], item["value"]
         if not re.fullmatch(r"[A-Za-z0-9_.$-]+", name) or not re.fullmatch(r"[^;\s\x00-\x1f]+", value):
             raise ValueError("Cookie 格式无效")
-        cookies[name] = dict(name=name, value=value, url=BASE + "/", secure=True, httpOnly=True)
+        cookies[name] = dict(name=name, value=value, url=f"{parsed.scheme}://{parsed.netloc}/",
+                             secure=is_https, httpOnly=True)
     if not cookies:
-        raise ValueError("缺少 Overleaf Cookie")
+        raise ValueError("缺少匹配的 Overleaf Cookie")
     return list(cookies.values())
 
 
@@ -96,7 +119,7 @@ class Collector:
         url = project_url(url)
         if self.project and project_url(self.project) != url:
             raise ValueError("数据库已有其他项目，请为新项目挂载空目录")
-        return dict(url=url, cookies=cookies_from(text))
+        return dict(url=url, cookies=cookies_from(text, url))
 
     def public(self):
         return dict(url=self.project, configured=self.config is not None,
@@ -218,7 +241,7 @@ class Projects:
         items = self.items.copy()
         projects = [dict(id=k, name=c.name or c.detected_name, alias=c.name, **c.public()) for k, c in items.items()]
         current = next(p for p in projects if p["id"] == key)
-        return dict(**current, projects=projects)
+        return dict(**current, base_url=BASE, projects=projects)
 
     def update(self, data):
         if not self.lock.acquire(blocking=False):
@@ -247,7 +270,7 @@ class Projects:
                     return 400, "原项目已退出，请重新登录", None
                 cookies = saved["cookies"]
             else:
-                cookies = cookies_from(data["cookies"])
+                cookies = cookies_from(data["cookies"], url)
             config = dict(url=url, cookies=cookies)
             name = data.get("name", current.name if current else "").strip()[:64]
             if not asyncio.run(verify(config)):

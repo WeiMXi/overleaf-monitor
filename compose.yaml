@@ -9,6 +9,7 @@ services:
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8766}:8765"
     environment:
+      OVERLEAF_BASE_URL: "${OVERLEAF_BASE_URL:-https://www.overleaf.com}"
       KEYCLOAK_ENABLED: "${KEYCLOAK_ENABLED:-0}"
       KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-}"
       KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID:-}"

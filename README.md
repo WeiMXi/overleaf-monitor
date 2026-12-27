@@ -35,6 +35,7 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
 - **Docker Compose & Multi-Project Collector (`start.sh`, `compose.yaml`, `collector.py`)**
   - One-command startup with automatic loading of an adjacent offline Linux AMD64 image archive (`overleaf-monitor-linux-amd64.tar.gz`) or local source build.
   - Built-in web sign-in flow powered by an isolated temporary Chromium + noVNC container (no host Python or manual cookie copying required; connects over a private Unix socket with no DB mount and auto-expires after 10 minutes).
+  - **Self-hosted Overleaf support**: Works with official `https://www.overleaf.com` as well as custom self-hosted instances (custom domain, port, HTTP LAN URL, or subpath like `https://tex.example.com/overleaf/project/<id>`).
   - **Concurrent multi-project monitoring**: Add and switch between multiple Overleaf projects from the dashboard; each project runs its own isolated collector, database, and session under `data/projects/<project-id>/`.
   - Background history sync runs automatically every 30 minutes (up to 120 updates and 60 file diffs per cycle) and resumes on container restart.
 - **Scheduled Telegram & SMTP Reporting (`notifier.py` + `notifications.html`)**
@@ -86,8 +87,8 @@ Click **Add Project** (`＋ 添加项目`) in the dashboard to monitor additiona
 ### 4. Configuration, Operations & Security Notes
 
 ```bash
-# Custom data directory and dashboard port
-OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
+# Custom data directory, port, or default self-hosted Overleaf base URL
+OVERLEAF_BASE_URL=https://overleaf.example.com OVERLEAF_DATA_DIR=./other DASHBOARD_PORT=8767 ./start.sh
 
 # Stop services (sessions & databases persist; collector resumes on next start)
 docker compose down

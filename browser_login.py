@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
 
-from collector import project_url
+from collector import base_url_for_project, project_url
 
 BRIDGE = Path("/bridge")
 CONTROL = BRIDGE / "control"
@@ -77,7 +77,8 @@ class Login:
             stack.push_async_callback(browser.close)
             ctx = await browser.new_context(no_viewport=True, accept_downloads=False)
             page = await ctx.new_page()
-            await page.goto("https://www.overleaf.com/login", wait_until="commit", timeout=25000)
+            login_url = f"{base_url_for_project(url)}/login"
+            await page.goto(login_url, wait_until="commit", timeout=25000)
             vnc = await spawn(stack, "x11vnc", "-display", ":99", "-rfbport", "0", "-no6",
                               "-unixsock", str(display), "-forever", "-nopw", "-noclipboard",
                               "-nosel", "-noxrecord", "-quiet")
@@ -99,8 +100,9 @@ class Login:
                 await self.close()
                 return {}
             if action == "finish" and self.url == project_url(data["url"]):
-                if not any(urlsplit(p.url).hostname == "www.overleaf.com" and
-                           urlsplit(p.url).path.startswith("/project") for p in self.ctx.pages):
+                target = urlsplit(self.url)
+                if not any(urlsplit(p.url).netloc == target.netloc and
+                           "/project" in urlsplit(p.url).path for p in self.ctx.pages):
                     return {"error": "请先在窗口内完成登录，等待 Overleaf 项目页出现"}
                 # Only the selected Overleaf origin, never an SSO provider's cookies.
                 return {"cookies": await self.ctx.cookies(self.url)}

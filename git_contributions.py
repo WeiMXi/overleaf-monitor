@@ -287,6 +287,7 @@ async def fetch_overleaf_history(
     max_diffs: int = 60,
     headless: bool = True,
     existing_with_diffs: set[str] | None = None,
+    project_url: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Fetch revision updates & diffs from Overleaf Web History API using Playwright session.
 
@@ -298,6 +299,7 @@ async def fetch_overleaf_history(
         raise RuntimeError("Playwright is required for Overleaf Web History mode") from exc
 
     existing_done = existing_with_diffs or set()
+    target_url = project_url.strip() if project_url else f"https://www.overleaf.com/project/{project_id}"
 
     async with async_playwright() as p:
         ctx = await p.chromium.launch_persistent_context(
@@ -306,7 +308,7 @@ async def fetch_overleaf_history(
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             await page.goto(
-                f"https://www.overleaf.com/project/{project_id}",
+                target_url,
                 wait_until="domcontentloaded",
                 timeout=30000,
             )
@@ -320,6 +322,12 @@ async def fetch_overleaf_history(
 
 async def history_from_page(page, project_id, existing_done, max_updates=120, max_diffs=60):
     """Use an authenticated editor page without opening a competing browser profile."""
+    # Derive base path prefix for subpath self-hosted deployments (e.g. /overleaf)
+    page_path = urlparse(getattr(page, "url", "") or "").path
+    marker = f"/project/{project_id}"
+    base_prefix = page_path.split(marker, 1)[0].rstrip("/") if marker in page_path else ""
+    api_prefix = f"{base_prefix}/project/{project_id}"
+
     # Paginate /updates until exhausted or max_updates reached (0 = unlimited)
     all_updates: list[dict[str, Any]] = []
     before_ts: int | None = None
@@ -331,7 +339,7 @@ async def history_from_page(page, project_id, existing_done, max_updates=120, ma
                 if (!r.ok) return {status: r.status, body: await r.text()};
                 return {status: r.status, body: await r.json()};
             }""",
-            f"/project/{project_id}/updates?{qs}",
+            f"{api_prefix}/updates?{qs}",
         )
         if res["status"] != 200 or not isinstance(res["body"], dict) or "updates" not in res["body"]:
             raise RuntimeError("History API unavailable")
@@ -399,13 +407,13 @@ async def history_from_page(page, project_id, existing_done, max_updates=120, ma
                     print(f"[History] Progress: {idx}/{len(all_updates)} updates, {diff_calls} diffs...", file=sys.stderr)
                     await asyncio.sleep(0.25)
                 dres = await page.evaluate(
-                    """async ({pid, pn, fv, tv}) => {
-                        const url = `/project/${pid}/diff?pathname=${encodeURIComponent(pn)}&from=${fv}&to=${tv}`;
+                    """async ({prefix, pn, fv, tv}) => {
+                        const url = `${prefix}/diff?pathname=${encodeURIComponent(pn)}&from=${fv}&to=${tv}`;
                         const r = await fetch(url);
                         if (!r.ok) return null;
                         return await r.json();
                     }""",
-                    {"pid": project_id, "pn": pn, "fv": from_v, "tv": to_v},
+                    {"prefix": api_prefix, "pn": pn, "fv": from_v, "tv": to_v},
                 )
                 if isinstance(dres, dict) and isinstance(dres.get("diff"), list):
                     la, ld, ca, cd = _count_diff_stats(dres["diff"])
@@ -760,8 +768,10 @@ def main() -> None:
     args = parse_args()
     project_id = extract_project_id(args.project_url, args.git_url, args.repo_dir)
     repo_dir = args.repo_dir or (Path("repos") / project_id)
+    project_host = (urlparse(args.project_url).hostname or "").lower() if args.project_url else ""
+    is_official_overleaf = project_host in ("overleaf.com", "www.overleaf.com")
     git_url = args.git_url
-    if not git_url and args.project_url and args.source == "git":
+    if not git_url and args.project_url and args.source == "git" and is_official_overleaf:
         git_url = f"https://git.overleaf.com/{project_id}"
 
     used_source: str | None = None
@@ -773,7 +783,7 @@ def main() -> None:
     try_git = args.source == "git" or (
         args.source == "auto" and (args.git_url is not None or (repo_dir / ".git").exists())
     )
-    if args.source == "auto" and not try_git and args.project_url:
+    if args.source == "auto" and not try_git and args.project_url and is_official_overleaf:
         # Also try Overleaf Git Bridge once if credentials are configured in git credential helper
         git_url = f"https://git.overleaf.com/{project_id}"
         try_git = True
@@ -804,6 +814,7 @@ def main() -> None:
                 max_updates=max_updates,
                 max_diffs=max_diffs,
                 existing_with_diffs=cached,
+                project_url=args.project_url,
             )
         )
         used_source = "overleaf_history"

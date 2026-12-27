@@ -28,8 +28,8 @@ dialog footer{align-items:center;margin-top:10px}#notice{flex:1;min-width:180px}
 <label for="name">项目名称（可选）</label>
 <input id="name" maxlength="64" placeholder="留空自动获取 Overleaf 项目名称">
 <label for="url">项目地址</label>
-<input id="url" type="url" required placeholder="https://www.overleaf.com/project/…">
-<p id="hint">复制你有权访问的项目编辑器地址。</p>
+<input id="url" type="url" required placeholder="https://www.overleaf.com/project/… 或自托管 Overleaf 地址">
+<p id="hint">复制你有权访问的项目编辑器地址（支持官方 Overleaf 及自托管实例，如 <code>https://overleaf.example.com/project/…</code>）。</p>
 <div id="source">
 <label for="reuse">登录方式</label>
 <select id="reuse"><option value="browser">在网页中登录 Overleaf</option><option value="">手动导入 Cookie</option></select>
@@ -42,7 +42,7 @@ dialog footer{align-items:center;margin-top:10px}#notice{flex:1;min-width:180px}
 <p>仅导入本人 Overleaf 站点的 Cookie。验证成功后，启动操作会将登录信息以明文保存在本机数据目录的 .session 中。请勿分享该目录。</p>
 </div>
 <details><summary>其他登录方式</summary>
-<p>在浏览器中<a href="https://www.overleaf.com/login" target="_blank" rel="noopener noreferrer">登录 Overleaf</a> 并打开项目。可粘贴该项目请求中的 Cookie 值，或上传只包含 Overleaf 的 Cookie JSON 数组。</p>
+<p>在浏览器中<a id="login-link" href="https://www.overleaf.com/login" target="_blank" rel="noopener noreferrer">登录 Overleaf</a> 并打开项目。可粘贴该项目请求中的 Cookie 值，或上传只包含对应站点 Overleaf 的 Cookie JSON 数组。</p>
 <p>本机已安装项目的 Playwright 环境时，也可在项目目录运行 <code id="helper"></code>，在弹出的独立浏览器登录，按终端提示确认后直接启动监控。</p></details>
 <footer>
 <button value="open">打开 Overleaf 登录窗口</button><button value="test" hidden>测试连接</button><button value="start" hidden>验证并启动</button>
@@ -74,6 +74,10 @@ $('#reuse').onchange = () => {
   $('[value=test]').hidden = $('[value=start]').hidden = browser;
 };
 fetch('/api/setup?project=' + encodeURIComponent(adding ? 'main' : key)).then(r=>r.json()).then(info=>{
+  if (info.base_url) {
+    $('#login-link').href = info.base_url.replace(/\/+$/, '') + '/login';
+    $('#url').placeholder = info.base_url.replace(/\/+$/, '') + '/project/…';
+  }
   for (const p of info.projects.filter(p => p.configured)) {
     $('#reuse').add(new Option('复用登录 · ' + (p.name || p.url.slice(-8)), p.id));
   }
@@ -95,6 +99,10 @@ fetch('/api/setup?project=' + encodeURIComponent(adding ? 'main' : key)).then(r=
   $('#forget').hidden = !info.configured;
   if(info.url) $('#hint').textContent='此地址已绑定当前项目。要监控其他项目，请返回看板点击「添加项目」。';
 }).catch(()=>out.textContent='无法加载配置');
+$('#url').oninput = () => {
+  const m = $('#url').value.trim().match(/^(https?:\/\/[^/?#]+(?:\/[^?#]*?)?)\/project\/[0-9a-f]{24}/i);
+  if (m) $('#login-link').href = m[1].replace(/\/+$/, '') + '/login';
+};
 $('#file').onchange = async e=>{
   const f=e.target.files[0];
   if(!f) return;

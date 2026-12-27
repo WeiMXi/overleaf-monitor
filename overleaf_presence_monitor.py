@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import urlparse
 
 try:
     from playwright.async_api import BrowserContext, Page, async_playwright
@@ -1227,8 +1228,10 @@ def parse_args() -> argparse.Namespace:
 
 async def main() -> None:
     args = parse_args()
-    if not args.project_url.startswith(("https://www.overleaf.com/", "https://overleaf.com/")):
-        raise SystemExit("Refusing non-Overleaf URL")
+    parsed = urlparse(args.project_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise SystemExit("Refusing invalid project URL (expected http:// or https:// URL)")
+    args.project_url = args.project_url.strip()
     monitor = Monitor(
         project_url=args.project_url,
         output=None if args.no_jsonl else args.output,
