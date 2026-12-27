@@ -264,3 +264,7 @@ overleaf-monitor/
 本项目采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）——对除 Anthropic 及其关联方/模型之外的所有个人与组织授予与 MIT 相同的宽松许可。详见 [LICENSE](LICENSE)。
 
 祝各位科研人早日过审，导师秒回，合作者永不咕咕。
+
+### 重连与活动统计
+
+SQLite 保留原始事件。面板和定时报告将在线列表快照作为状态基准，过滤同一项目、同一连接的重复在线通知和重复光标位置。连接断开后重新建立基准。先去重再按时间筛选，避免将跨时段的持续在线误计为新上线。当前在线人数单独统计。

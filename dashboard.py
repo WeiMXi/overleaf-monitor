@@ -53,6 +53,51 @@ def open_db_readonly(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def prepare_activity_view(conn: sqlite3.Connection) -> None:
+    """Classify observations before applying time, member or search filters.
+
+    Keep raw events, lifecycle telemetry and live member counts intact. A
+    snapshot establishes a baseline, not a login. A connection's identity
+    survives monitor reloads, but an explicit disconnect ends its cursor state.
+    """
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("BEGIN")
+    conn.execute("CREATE TEMP TABLE ignored_activity (id INTEGER PRIMARY KEY)")
+
+    def ignored_ids():
+        online = set()
+        positions = {}
+        rows = conn.execute("""
+            SELECT id, project_url, client_id, kind, event, online, file, line, col
+            FROM events WHERE kind IN ('presence', 'cursor') ORDER BY id
+        """)
+        for uid, project, client, kind, event, state, file, line, col in rows:
+            name = (event or "").lower()
+            snapshot = name in ("getconnectedusers", "clienttracking.getconnectedusers")
+            ignore = snapshot
+            if client:
+                key = (project, client)
+                if kind == "presence":
+                    if state == 0:
+                        online.discard(key)
+                        positions.pop(key, None)
+                    elif state == 1 or snapshot:
+                        ignore |= key in online and name == "clienttracking.clientupdated"
+                        online.add(key)
+                elif line is not None and col is not None:
+                    position = (file, line, col)
+                    ignore |= name == "clienttracking.clientupdated" and positions.get(key) == position
+                    positions[key] = position
+            if ignore:
+                yield (uid,)
+
+    conn.executemany("INSERT INTO ignored_activity VALUES (?)", ignored_ids())
+    conn.execute("""
+        CREATE TEMP VIEW activity_events AS
+        SELECT * FROM main.events WHERE id NOT IN (SELECT id FROM ignored_activity)
+    """)
+
+
 def query_dashboard_data(
     db_path: Path,
     range_key: str = "24h",
@@ -88,6 +133,7 @@ def query_dashboard_data(
     cutoff = cutoff_for_range(range_key)
     conn = open_db_readonly(db_path)
     try:
+        prepare_activity_view(conn)
         # Global meta & latest lifecycle
         meta_row = conn.execute(
             """
@@ -125,7 +171,7 @@ def query_dashboard_data(
             SELECT
                 SUM(CASE WHEN kind = 'presence' THEN 1 ELSE 0 END) AS presence_events,
                 SUM(CASE WHEN kind = 'cursor' THEN 1 ELSE 0 END) AS cursor_events
-            FROM events e
+            FROM activity_events e
             {where_sql}
             """,
             params,
@@ -143,7 +189,7 @@ def query_dashboard_data(
                     COUNT(*) AS event_count,
                     SUM(CASE WHEN kind = 'cursor' THEN 1 ELSE 0 END) AS cursor_count,
                     COUNT(DISTINCT substr(timestamp, 1, 16)) AS active_minutes
-                FROM events
+                FROM activity_events
                 {range_only_where}
                 {"AND" if range_only_where else "WHERE"} member_id IS NOT NULL
                   AND kind IN ('presence', 'cursor')
@@ -157,7 +203,7 @@ def query_dashboard_data(
         for r in conn.execute(
             f"""
             SELECT member_id, file, COUNT(*) AS cnt
-            FROM events
+            FROM activity_events
             {range_only_where}
             {"AND" if range_only_where else "WHERE"} member_id IS NOT NULL
               AND file IS NOT NULL AND file != ''
@@ -169,6 +215,10 @@ def query_dashboard_data(
             if r["member_id"] not in member_top_files:
                 member_top_files[r["member_id"]] = r["file"]
 
+        last_activity = dict(conn.execute("""
+            SELECT member_id, MAX(timestamp) FROM activity_events
+            WHERE kind IN ('presence', 'cursor') AND member_id IS NOT NULL GROUP BY member_id
+        """))
         members: list[dict[str, Any]] = []
         online_members = 0
         active_tabs = 0
@@ -182,10 +232,11 @@ def query_dashboard_data(
         ).fetchall():
             m = dict(r)
             st = member_stats.get(m["member_id"], {})
+            m["last_activity"] = last_activity.get(m["member_id"])
             m["event_count"] = int(st.get("event_count") or 0)
             m["cursor_count"] = int(st.get("cursor_count") or 0)
             m["active_minutes"] = int(st.get("active_minutes") or 0)
-            m["top_file"] = member_top_files.get(m["member_id"]) or m.get("last_file")
+            m["top_file"] = member_top_files.get(m["member_id"])
             m["is_online"] = bool(m["is_online"])
             if m["is_online"]:
                 online_members += 1
@@ -207,7 +258,7 @@ def query_dashboard_data(
                     MIN(line) AS min_line,
                     MAX(line) AS max_line,
                     MAX(timestamp) AS last_seen
-                FROM events e
+                FROM activity_events e
                 WHERE {" AND ".join(file_where)}
                 GROUP BY file
                 ORDER BY count DESC
@@ -225,7 +276,7 @@ def query_dashboard_data(
             for r in conn.execute(
                 f"""
                 SELECT timestamp, kind
-                FROM events e
+                FROM activity_events e
                 WHERE {" AND ".join(ts_where)}
                 ORDER BY id DESC
                 LIMIT 8000
@@ -257,7 +308,7 @@ def query_dashboard_data(
                     e.id, e.timestamp, e.source, e.kind, e.event,
                     e.member_id, COALESCE(e.member_name, m.display_name) AS member_name,
                     e.client_id, e.online, e.file, e.line, e.col, e.state, e.generation
-                FROM events e
+                FROM activity_events e
                 LEFT JOIN members m ON m.member_id = e.member_id
                 {ev_where_sql}
                 ORDER BY e.id DESC
@@ -301,10 +352,11 @@ def query_dashboard_data(
 def project_counts(db, range_key):
     conn = open_db_readonly(db)
     try:
+        prepare_activity_view(conn)
         cutoff = cutoff_for_range(range_key) or ""
         row = conn.execute("""
             SELECT (SELECT COUNT(*) FROM members WHERE is_online = 1) AS online,
-                   (SELECT COUNT(*) FROM events WHERE kind IN ('presence', 'cursor')
+                   (SELECT COUNT(*) FROM activity_events WHERE kind IN ('presence', 'cursor')
                     AND timestamp >= ?) AS activity
         """, (cutoff,)).fetchone()
         return dict(row)
@@ -649,6 +701,11 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                     if req_collector:
                         overview = req_collector.public(key)
                         for item in overview["projects"]:
+                            if item["id"] == key and not member:
+                                kpis = payload["kpis"]
+                                item.update(online=kpis["online_members"],
+                                            activity=kpis["presence_events"] + kpis["cursor_events"])
+                                continue
                             try:
                                 item.update(project_counts(req_collector.items[item["id"]].db, range_key))
                             except sqlite3.Error:

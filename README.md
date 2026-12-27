@@ -274,3 +274,11 @@ overrides and automatic first-user promotion are ignored. Existing sessions
 remain valid until expiry. Roles are synchronized at login. Local account
 disablement and registration restrictions still apply. Leave the required
 role unset to preserve the default behavior.
+
+### Activity during reconnections
+
+SQLite retains all recorded events. Dashboard and report queries use connected-user
+snapshots as a baseline. Repeated online updates and unchanged cursor positions
+for the same project and client are excluded from activity. A disconnect resets
+that client's baseline. Filters apply after classification, so a time window
+starting mid-session does not create a new login. Live online counts are separate.

@@ -717,7 +717,7 @@
         ${modeTag}
         <span>${proj}</span>
         <span>DB: <span class="mono">${esc(meta.db_path)}</span></span>
-        <span>总记录: <strong>${meta.total_events ?? 0}</strong></span>
+        <span>原始记录: <strong>${meta.total_events ?? 0}</strong></span>
         <span>更新于 ${fmtTime(meta.generated_at)}</span>
       `;
     }
@@ -745,7 +745,7 @@
           <div class="kpi-sub">跨会话自动归并同一用户</div>
         </div>
         <div class="card">
-          <div class="kpi-label">范围内活动事件</div>
+          <div class="kpi-label">范围内活动事件（已去重）</div>
           <div class="kpi-val" style="color:var(--accent)">${kpis.presence_events + kpis.cursor_events}</div>
           <div class="kpi-sub">Presence ${kpis.presence_events} · Cursor ${kpis.cursor_events}</div>
         </div>
@@ -791,7 +791,7 @@
                 <div style="grid-column:1/-1">首次记录 · ${fmtTime(m.first_seen)}<br>
                   常用文件 · <strong>${esc(m.top_file || '暂无')}</strong></div>
               ` : ''}
-              <div>最近活跃<br><strong>${relTime(m.last_seen)}</strong></div>
+              <div>最近活跃<br><strong>${relTime(m.last_activity)}</strong></div>
               <div>估算活跃时长<br><strong>${m.active_minutes} 分钟</strong></div>
               <div style="grid-column:1/-1;">
                 当前/最近文件<br>
