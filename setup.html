@@ -143,7 +143,7 @@ async function openWindow() {
   token = (await remote('open')).token;
   desktop.showModal();
   $('#notice').textContent = '正在连接…';
-  const session = new RFB($('#screen'), 'ws://' + location.host + '/display/' + token, {shared:false});
+  const session = new RFB($('#screen'), (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/display/' + token, {shared:false});
   viewer = session;
   viewer.scaleViewport = true;
   viewer.resizeSession = false;

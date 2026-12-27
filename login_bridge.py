@@ -53,7 +53,7 @@ def display(handler, path):
     token = path.removeprefix("/display/")
     key = headers.get("Sec-WebSocket-Key", "")
     if (not re.fullmatch("[a-f0-9]{48}", token)
-            or headers.get("Origin") != "http://" + headers["Host"]
+            or headers.get("Origin") != ("https://" if handler._is_https() else "http://") + headers["Host"]
             or headers.get("Upgrade", "").lower() != "websocket"
             or not re.fullmatch("[A-Za-z0-9+/]{22}==", key)):
         return handler.send_error(403)
