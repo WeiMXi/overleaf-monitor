@@ -337,8 +337,20 @@ class SQLiteStore:
         ).fetchone()
         return str(row[0]) if row and row[0] else None
 
+    def has_unconfirmed_clients(self, project_url: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM clients WHERE project_url = ? AND online = 1 "
+            "AND julianday(last_seen) <= julianday('now', '-5 minutes') LIMIT 1",
+            (project_url,),
+        ).fetchone() is not None
+
+    def online_clients(self, project_url: str) -> set[str]:
+        return {row[0] for row in self.conn.execute(
+            "SELECT client_id FROM clients WHERE project_url = ? AND online = 1", (project_url,)
+        )}
+
     def reconcile_connected_clients(
-        self, project_url: str, active_client_ids: set[str], ts: str
+        self, project_url: str, active_client_ids: set[str]
     ) -> None:
         """Mark previously online clients absent from a getConnectedUsers snapshot as offline."""
         rows = self.conn.execute(
@@ -346,12 +358,12 @@ class SQLiteStore:
             (project_url,),
         ).fetchall()
         stale_clients = [r[0] for r in rows if r[0] not in active_client_ids]
-        affected_members = {r[1] for r in rows if r[1]}
+        affected_members = {r[1] for r in rows if r[1] and r[0] not in active_client_ids}
         if stale_clients:
             placeholders = ",".join("?" for _ in stale_clients)
             self.conn.execute(
-                f"UPDATE clients SET online = 0, last_seen = ? WHERE client_id IN ({placeholders})",
-                [ts, *stale_clients],
+                f"UPDATE clients SET online = 0 WHERE client_id IN ({placeholders})",
+                stale_clients,
             )
         for member_id in affected_members:
             cnt_row = self.conn.execute(
@@ -761,10 +773,28 @@ class Monitor:
     last_online: bool | None = field(default=None, init=False)
     consecutive_failures: int = field(default=0, init=False)
     refresh_requested: bool = field(default=False, init=False)
+    last_presence_check: float = field(default_factory=time.monotonic, init=False)
 
     def __post_init__(self) -> None:
         if self.db_path is not None:
             self.store = SQLiteStore(self.db_path)
+
+    def reset_presence(self) -> None:
+        """Only live state belongs to the current connection, never rewrite history."""
+        self.pending_acks.clear()
+        self.client_to_user.clear()
+        self.recent_frame_hashes.clear()
+        self.last_presence_check = time.monotonic()
+        if self.store:
+            self.store.reconcile_connected_clients(self.project_url, set())
+
+    def needs_presence_snapshot(self, now: float) -> bool:
+        # Use a normal editor reload to get a passive snapshot, not synthetic
+        # socket commands. Inactivity alone never proves that a user left.
+        if not self.store or now - self.last_presence_check < 300:
+            return False
+        self.last_presence_check = now
+        return self.store.has_unconfirmed_clients(self.project_url)
 
     def write(self, record: dict[str, Any]) -> None:
         if self.output is not None:
@@ -857,6 +887,7 @@ class Monitor:
                 project = data[1].get("project")
                 if isinstance(project, dict) and isinstance(project.get("name"), str):
                     self.project_name = project["name"].strip()
+            previous_self_count = len(self.self_client_ids)
             events = extract_events(
                 packet.data,
                 self.salt,
@@ -866,6 +897,12 @@ class Monitor:
                 anonymize=self.anonymize,
                 self_client_ids=None if self.include_self else self.self_client_ids,
             )
+            if self.store and len(self.self_client_ids) > previous_self_count:
+                # A snapshot may arrive before joinProjectResponse. Only retire
+                # our own socket, never other tabs belonging to the same user.
+                active = self.store.online_clients(self.project_url)
+                active.difference_update(stable_id(cid, self.salt) for cid in self.self_client_ids)
+                self.store.reconcile_connected_clients(self.project_url, active)
             filtered_events: list[dict[str, Any]] = []
             for ev in events:
                 if (
@@ -897,7 +934,8 @@ class Monitor:
                     for ev in filtered_events
                     if ev.get("kind") == "presence" and ev.get("online") is not False and ev.get("client_id")
                 }
-                self.store.reconcile_connected_clients(self.project_url, active_cids, utc_now())
+                self.store.reconcile_connected_clients(self.project_url, active_cids)
+                self.last_presence_check = time.monotonic()
 
     async def inspect_page_state(self, page: Page, generation: int) -> None:
         if page is not self.page or generation != self.generation or page.is_closed():
@@ -969,6 +1007,8 @@ class Monitor:
             content_type = response.headers.get("content-type", "").lower()
             if "json" in content_type:
                 payload = await response.json()
+                if generation != self.generation:
+                    return
                 events = extract_events(
                     payload,
                     self.salt,
@@ -981,6 +1021,8 @@ class Monitor:
                     self.record_events("http", events, payload)
             elif "socket.io" in url_lower and "text" in content_type:
                 text = await response.text()
+                if generation != self.generation:
+                    return
                 self._process_inbound_payload("http-polling", text, deduplicate=True)
         except Exception:
             return
@@ -1092,7 +1134,7 @@ class Monitor:
                 return False
             self.generation += 1
             self.websockets.clear()
-            self.pending_acks.clear()
+            self.reset_presence()
             generation = self.generation
             self.state = "refreshing"
             self.status("refresh_started")
@@ -1115,8 +1157,9 @@ class Monitor:
             return True
 
     async def close_context(self) -> None:
+        self.generation += 1
         self.websockets.clear()
-        self.pending_acks.clear()
+        self.reset_presence()
         if self.context is not None:
             try:
                 await self.context.close()
@@ -1179,7 +1222,9 @@ class Monitor:
                     stale = now - max(self.last_activity, self.last_http_success) > self.stale_after
                     offline = self.last_online is False
                     waiting_for_auth = self.state == "manual_intervention"
-                    if not offline and not waiting_for_auth and (self.refresh_requested or stale):
+                    if not offline and not waiting_for_auth and (
+                        self.refresh_requested or stale or self.needs_presence_snapshot(now)
+                    ):
                         if not await self.refresh_page():
                             await self.close_context()
                     await asyncio.sleep(max(0.5, self.health_interval))
