@@ -253,3 +253,13 @@ overleaf-monitor/
 ## License
 
 This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`) — permissive MIT-style terms for everyone except Anthropic, PBC and its affiliates/models. See [LICENSE](LICENSE) for full details.
+
+### Pasting credentials into the temporary login window
+
+Check the remote address, focus a username, email or masked password field, then
+press Ctrl+V or Cmd+V. Only explicit paste events send text (one line, up to 512
+characters). The server handles this text in memory. Use a trusted host and HTTPS,
+disable request-body logging and forward WebSocket upgrades. No clipboard sync
+is enabled. For a configured HTTPS OVERLEAF_BASE_URL using external SSO, set
+LOGIN_SSO_ORIGINS to a comma-separated list of exact trusted HTTPS origins
+(e.g. https://sso.example.org). Leave it empty for same-origin login.

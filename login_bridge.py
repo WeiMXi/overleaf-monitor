@@ -11,6 +11,8 @@ STATIC = Path("/usr/share/novnc")
 
 def command(action, data):
     request = dict(action=action, token=data.get("token", ""), url=data.get("url", ""))
+    if action == "paste_login":
+        request["text"] = data.get("text")
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(50)
         conn.connect(str(ROOT / "control"))

@@ -111,9 +111,40 @@ $('#file').onchange = async e=>{
 };
 let token, viewer, sessionConnected;
 const desktop = $('#desktop');
-async function remote(action, keepalive=false) {
+let pasting = false;
+const screenEl = $('#screen');
+screenEl.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
+    // Leave the native paste event enabled, but don't forward V to noVNC.
+    e.stopImmediatePropagation();
+    if (e.repeat) e.preventDefault();
+  }
+}, true);
+screenEl.addEventListener('paste', async e => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (!e.isTrusted || !desktop.open || !document.hasFocus() ||
+      !screenEl.contains(document.activeElement) || !token ||
+      !viewer || viewer !== sessionConnected || pasting) return;
+  const text = e.clipboardData?.getData('text/plain');
+  const notice = $('#notice');
+  if (!text || [...text].length > 512 || /[\x00-\x1f\x7f]/.test(text)) {
+    notice.textContent = '只支持 1–512 个字符的单行文本';
+    return;
+  }
+  const current = token;
+  pasting = true;
+  try {
+    notice.textContent = '正在粘贴…';
+    await remote('paste_login', false, text);
+    if (current === token) notice.textContent = '已粘贴到登录框';
+  } catch (err) {
+    if (current === token) notice.textContent = err.message || '粘贴失败，请重试';
+  } finally { pasting = false; }
+}, true);
+async function remote(action, keepalive=false, text=undefined) {
   const res = await fetch('/api/setup', {method:'POST', headers:{'Content-Type':'application/json'}, keepalive,
-    body:JSON.stringify({action, token, project:key, name:$('#name').value, url:$('#url').value})});
+    body:JSON.stringify({action, token, text, project:key, name:$('#name').value, url:$('#url').value})});
   const data = await res.json();
   if (!res.ok) throw new Error(data.message);
   return data;
@@ -148,7 +179,7 @@ async function openWindow() {
   viewer.scaleViewport = true;
   viewer.resizeSession = false;
   session.addEventListener('connect', () => {
-    $('#notice').textContent = '请在上方浏览器中操作';
+    $('#notice').textContent = '请在上方浏览器中操作 · 点击用户名、邮箱或隐藏密码框后按 Ctrl+V / ⌘V';
     sessionConnected = session;
     session.focus();
   });

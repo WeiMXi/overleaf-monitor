@@ -514,7 +514,7 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                         HTTPStatus.FORBIDDEN,
                     )
 
-            if data.get("action") in ("open", "finish", "cancel"):
+            if data.get("action") in ("open", "finish", "cancel", "paste_login"):
                 from login_bridge import login_action
                 code, result = login_action(req_collector, data)
                 return self._send_bytes(json.dumps(result).encode(), "application/json", code)

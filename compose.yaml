@@ -39,6 +39,8 @@ services:
     restart: unless-stopped
     environment:
       DISPLAY: ":99"
+      OVERLEAF_BASE_URL: "${OVERLEAF_BASE_URL:-https://www.overleaf.com}"
+      LOGIN_SSO_ORIGINS: "${LOGIN_SSO_ORIGINS:-}"
     user: "${DASHBOARD_UID:-1000}:${DASHBOARD_GID:-1000}"
     init: true
     shm_size: 512m
