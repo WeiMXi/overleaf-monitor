@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
+<title>定时汇报设置 · Overleaf Monitor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 15% 0,#123337,transparent 55%),#09111e;color:#ecf5fa;font:14.5px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;color-scheme:dark}
+main{width:min(760px,94%);margin:4vh auto 8vh}
+article{margin:16px auto;padding:clamp(18px,4vw,30px);border:1px solid #28384f;border-radius:18px;background:#101c2cee;box-shadow:0 24px 60px #0003}
+a{color:#65e2c2;text-decoration:none}
+a:hover{text-decoration:underline}
+h1{font-size:23px;margin:0 0 6px}
+h2{font-size:16px;margin:0 0 12px;color:#dbeafe;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sub{color:#94a3b8;font-size:13px;margin-bottom:14px}
+.status-bar{display:flex;flex-wrap:wrap;gap:10px 18px;padding:12px 14px;border-radius:12px;background:#0a1524;border:1px solid #24364e;font-size:13px;color:#94a3b8;margin-bottom:18px}
+.status-bar strong{color:#65e2c2}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 16px}
+label{display:block;font-weight:600;font-size:13px;margin:0 0 5px;color:#cbd5e1}
+.field{margin-bottom:12px}
+input,select,button{font:inherit;border:1px solid #345066;border-radius:9px;padding:9px 12px;background:#0a1524;color:inherit}
+input,select{width:100%}
+input:focus,select:focus{outline:none;border-color:#51dcbe}
+.check{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13.5px;cursor:pointer;margin:0}
+.check input{width:auto;accent-color:#59e1be}
+.section{padding-top:16px;margin-top:16px;border-top:1px solid #223249}
+.hint{font-size:12px;color:#8ba3bc;margin:4px 0 0}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px;align-items:center}
+button{cursor:pointer;font-weight:600;padding:9px 15px}
+button:hover{border-color:#51dcbe}
+button:disabled{opacity:.5;cursor:wait}
+button.primary{background:#59e1be;color:#072622;border-color:#59e1be}
+button.secondary{background:#15253c;color:#dbeafe}
+output{display:block;margin-top:14px;font-size:13.5px;color:#65e2c2;white-space:pre-wrap}
+output.err{color:#fb7185}
+pre{background:#07101c;border:1px solid #24364e;border-radius:10px;padding:12px;overflow:auto;max-height:300px;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace;color:#cbd5e1;white-space:pre-wrap}
+[hidden]{display:none!important}
+</style>
+<main>
+  <a href="/">← 返回看板</a>
+  <article>
+    <h1>定时汇报设置（Telegram &amp; SMTP）</h1>
+    <div class="sub">自动汇总当前所有监控项目的成员活跃度、热点文件与贡献排行，定时推送到 Telegram 或邮箱。配置保存在本机 <code>.session/notifications.json</code>（权限 0600），密码与 Token 不会回显到网页。</div>
+
+    <div class="status-bar">
+      <div>最近状态：<strong id="st-last">加载中…</strong></div>
+      <div>上次执行：<strong id="st-last-at">-</strong></div>
+      <div>下次预计：<strong id="st-next-at">-</strong></div>
+    </div>
+
+    <form id="notif-form" autocomplete="off">
+      <h2>
+        <span>定时策略</span>
+        <label class="check"><input type="checkbox" id="enabled"> 启用定时汇报</label>
+      </h2>
+      <div class="grid">
+        <div class="field">
+          <label for="sched-mode">触发方式</label>
+          <select id="sched-mode">
+            <option value="daily">每日定时</option>
+            <option value="interval">固定间隔（每 N 小时）</option>
+          </select>
+        </div>
+        <div class="field" id="wrap-time">
+          <label for="sched-time">每日发送时间（HH:MM）</label>
+          <input id="sched-time" type="time" value="22:00">
+        </div>
+        <div class="field" id="wrap-interval" hidden>
+          <label for="sched-interval">间隔小时数（1–168）</label>
+          <input id="sched-interval" type="number" min="1" max="168" value="24">
+        </div>
+        <div class="field">
+          <label for="sched-range">统计时间窗口</label>
+          <select id="sched-range">
+            <option value="1h">最近 1 小时 (1h)</option>
+            <option value="6h">最近 6 小时 (6h)</option>
+            <option value="24h" selected>最近 24 小时 (24h)</option>
+            <option value="7d">最近 7 天 (7d)</option>
+            <option value="30d">最近 30 天 (30d)</option>
+            <option value="all">全部历史 (all)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sched-tz">时区</label>
+          <input id="sched-tz" value="Asia/Shanghai" placeholder="Asia/Shanghai / UTC">
+        </div>
+      </div>
+      <label class="check" style="margin-top:4px"><input type="checkbox" id="sched-skip"> 统计窗口内无任何活动时跳过发送</label>
+
+      <div class="section">
+        <h2>
+          <span>Telegram Bot 推送</span>
+          <label class="check"><input type="checkbox" id="tg-enabled"> 启用 Telegram</label>
+        </h2>
+        <div class="grid">
+          <div class="field">
+            <label for="tg-token">Bot Token</label>
+            <input id="tg-token" type="password" placeholder="123456789:AAH...">
+            <div class="hint" id="tg-token-hint">向 @BotFather 申请，留空则保留已保存的 Token</div>
+          </div>
+          <div class="field">
+            <label for="tg-chat">Chat ID</label>
+            <input id="tg-chat" placeholder="个人 ID 或群组 ID（如 -1001234567890）">
+          </div>
+        </div>
+        <div class="field">
+          <label for="tg-api">Telegram API 地址（可选反代）</label>
+          <input id="tg-api" value="https://api.telegram.org" placeholder="https://api.telegram.org">
+        </div>
+        <button type="button" class="secondary" id="btn-test-tg">发送 Telegram 测试消息</button>
+      </div>
+
+      <div class="section">
+        <h2>
+          <span>SMTP 邮件推送</span>
+          <label class="check"><input type="checkbox" id="smtp-enabled"> 启用 SMTP 邮件</label>
+        </h2>
+        <div class="grid">
+          <div class="field">
+            <label for="smtp-host">SMTP 服务器</label>
+            <input id="smtp-host" placeholder="smtp.qq.com / smtp.gmail.com">
+          </div>
+          <div class="field">
+            <label for="smtp-port">端口</label>
+            <input id="smtp-port" type="number" min="1" max="65535" value="465">
+          </div>
+          <div class="field">
+            <label for="smtp-sec">加密方式</label>
+            <select id="smtp-sec">
+              <option value="ssl">SSL/TLS（常用 465）</option>
+              <option value="starttls">STARTTLS（常用 587）</option>
+              <option value="none">无加密（仅内网中继）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="smtp-user">登录账号</label>
+            <input id="smtp-user" placeholder="you@example.com">
+          </div>
+          <div class="field">
+            <label for="smtp-pass">密码 / 授权码</label>
+            <input id="smtp-pass" type="password" placeholder="SMTP 密码或邮箱授权码">
+            <div class="hint" id="smtp-pass-hint">QQ / 163 / Gmail 请填写应用专用密码或授权码，留空保留原密码</div>
+          </div>
+          <div class="field">
+            <label for="smtp-from">发件人邮箱（留空同账号）</label>
+            <input id="smtp-from" placeholder="you@example.com">
+          </div>
+        </div>
+        <div class="field">
+          <label for="smtp-to">收件人邮箱（多个用逗号分隔）</label>
+          <input id="smtp-to" placeholder="you@example.com, coauthor@univ.edu">
+        </div>
+        <button type="button" class="secondary" id="btn-test-smtp">发送 SMTP 测试邮件</button>
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="primary" id="btn-save">保存配置</button>
+        <button type="button" class="secondary" id="btn-preview">预览汇报内容</button>
+        <button type="button" class="secondary" id="btn-send-now">立即发送一次汇报</button>
+      </div>
+      <output id="out" role="status"></output>
+    </form>
+
+    <div class="section" id="preview-wrap" hidden>
+      <h2><span>汇报预览</span></h2>
+      <pre id="preview-box"></pre>
+    </div>
+  </article>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const out = $('#out');
+
+function fmtTime(iso) {
+  if (!iso) return '未安排';
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString('zh-CN', {hour12: false});
+}
+
+function syncMode() {
+  const daily = $('#sched-mode').value === 'daily';
+  $('#wrap-time').hidden = !daily;
+  $('#wrap-interval').hidden = daily;
+}
+$('#sched-mode').onchange = syncMode;
+
+function collectPayload() {
+  return {
+    enabled: $('#enabled').checked,
+    schedule: {
+      mode: $('#sched-mode').value,
+      time: $('#sched-time').value || '22:00',
+      interval_hours: Number($('#sched-interval').value || 24),
+      range: $('#sched-range').value,
+      timezone: $('#sched-tz').value.trim() || 'Asia/Shanghai',
+      skip_if_idle: $('#sched-skip').checked,
+    },
+    telegram: {
+      enabled: $('#tg-enabled').checked,
+      bot_token: $('#tg-token').value.trim(),
+      chat_id: $('#tg-chat').value.trim(),
+      api_base: $('#tg-api').value.trim() || 'https://api.telegram.org',
+    },
+    smtp: {
+      enabled: $('#smtp-enabled').checked,
+      host: $('#smtp-host').value.trim(),
+      port: Number($('#smtp-port').value || 465),
+      security: $('#smtp-sec').value,
+      username: $('#smtp-user').value.trim(),
+      password: $('#smtp-pass').value,
+      from_addr: $('#smtp-from').value.trim(),
+      to_addrs: $('#smtp-to').value.trim(),
+    },
+  };
+}
+
+function applyState(data) {
+  const c = data.config || {};
+  const s = c.schedule || {};
+  const tg = c.telegram || {};
+  const sm = c.smtp || {};
+  const st = data.status || {};
+
+  $('#enabled').checked = !!c.enabled;
+  $('#sched-mode').value = s.mode || 'daily';
+  $('#sched-time').value = s.time || '22:00';
+  $('#sched-interval').value = s.interval_hours || 24;
+  $('#sched-range').value = s.range || '24h';
+  $('#sched-tz').value = s.timezone || 'Asia/Shanghai';
+  $('#sched-skip').checked = !!s.skip_if_idle;
+  syncMode();
+
+  $('#tg-enabled').checked = !!tg.enabled;
+  $('#tg-chat').value = tg.chat_id || '';
+  $('#tg-api').value = tg.api_base || 'https://api.telegram.org';
+  $('#tg-token').value = '';
+  $('#tg-token-hint').textContent = tg.has_bot_token
+    ? '已保存 Bot Token（留空则保持不变）'
+    : '向 @BotFather 申请 Bot Token';
+
+  $('#smtp-enabled').checked = !!sm.enabled;
+  $('#smtp-host').value = sm.host || '';
+  $('#smtp-port').value = sm.port || 465;
+  $('#smtp-sec').value = sm.security || 'ssl';
+  $('#smtp-user').value = sm.username || '';
+  $('#smtp-from').value = sm.from_addr || '';
+  $('#smtp-to').value = sm.to_addrs || '';
+  $('#smtp-pass').value = '';
+  $('#smtp-pass-hint').textContent = sm.has_password
+    ? '已保存 SMTP 密码/授权码（留空则保持不变）'
+    : 'QQ / 163 / Gmail 请填写应用专用密码或授权码';
+
+  $('#st-last').textContent = st.last_status || '尚未执行';
+  $('#st-last-at').textContent = st.last_run_at ? fmtTime(st.last_run_at) : '-';
+  $('#st-next-at').textContent = st.next_run_at ? fmtTime(st.next_run_at) : '未启用';
+}
+
+async function postAction(action) {
+  const buttons = document.querySelectorAll('button');
+  buttons.forEach(b => b.disabled = true);
+  out.className = '';
+  out.textContent = '正在处理…';
+  try {
+    const res = await fetch('/api/notifications', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, config: collectPayload()}),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      out.className = 'err';
+      out.textContent = data.message || '操作失败';
+      return;
+    }
+    out.textContent = data.message || '完成';
+    if (data.state) applyState(data.state);
+    if (data.preview) {
+      $('#preview-wrap').hidden = false;
+      $('#preview-box').textContent = data.preview.subject + '\n\n' + data.preview.text_body;
+    }
+  } catch (err) {
+    out.className = 'err';
+    out.textContent = '请求失败：' + err.message;
+  } finally {
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+
+$('#notif-form').onsubmit = e => { e.preventDefault(); postAction('save'); };
+$('#btn-test-tg').onclick = () => postAction('test_telegram');
+$('#btn-test-smtp').onclick = () => postAction('test_smtp');
+$('#btn-preview').onclick = () => postAction('preview');
+$('#btn-send-now').onclick = () => postAction('send_now');
+
+fetch('/api/notifications', {cache: 'no-store'})
+  .then(r => r.json())
+  .then(applyState)
+  .catch(() => { out.className = 'err'; out.textContent = '无法读取定时汇报配置'; });
+</script>
+</html>

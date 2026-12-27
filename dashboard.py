@@ -15,12 +15,13 @@ import argparse
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import html
 import json
 from pathlib import Path
 import sqlite3
 import re
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from git_contributions import summarize_contributions
 
@@ -311,12 +312,18 @@ def project_counts(db, range_key):
         conn.close()
 
 
-def make_handler(db_path: Path, html_path: Path, collector=None):
+def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None, auth=None, workspaces=None):
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
+        def _send_bytes(
+            self,
+            body: bytes,
+            content_type: str,
+            status: int = HTTPStatus.OK,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -324,18 +331,86 @@ def make_handler(db_path: Path, html_path: Path, collector=None):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def _redirect(self, location: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
+            self.end_headers()
 
         def local_host(self):
             return re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]+)?", self.headers.get("Host", ""))
 
+        def _is_https(self) -> bool:
+            if auth and auth.cfg.public_base_url.startswith("https://"):
+                return True
+            return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        def _valid_post_origin(self) -> bool:
+            origin = self.headers.get("Origin", "")
+            host = self.headers.get("Host", "")
+            if not auth:
+                return bool(self.local_host() and origin == "http://" + host)
+            allowed = {f"http://{host}", f"https://{host}"}
+            if auth.cfg.public_base_url:
+                allowed.add(auth.cfg.public_base_url)
+            return origin in allowed
+
+        def _require_user(self, is_api: bool = False) -> dict[str, Any] | None:
+            if not auth:
+                return None
+            user = auth.verify_cookie_header(self.headers.get("Cookie"))
+            if user:
+                return user
+            if is_api:
+                self._send_bytes(
+                    json.dumps({"error": "Authentication required", "message": "请先登录"}).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    HTTPStatus.UNAUTHORIZED,
+                )
+            else:
+                self._redirect("/auth/login?next=" + quote(self.path, safe="/?=&"))
+            return None
+
+        def _resolve_context(self, user: dict[str, Any] | None):
+            if auth and workspaces and user:
+                wid = user["workspace_id"]
+                return (
+                    workspaces.user_db_path(wid),
+                    workspaces.collector_for(wid),
+                    workspaces.scheduler_for(wid),
+                )
+            return db_path, collector, scheduler
+
         def do_POST(self):
-            if not collector or self.path != "/api/setup":
+            if self.path not in ("/api/setup", "/api/notifications", "/api/admin/users"):
                 return self.send_error(404)
-            if (not self.local_host() or self.headers.get("Origin") != "http://" + self.headers["Host"]
-                    or self.headers.get_content_type() != "application/json"):
+            if not self._valid_post_origin() or self.headers.get_content_type() != "application/json":
                 return self.send_error(403)
+            user = self._require_user(is_api=True)
+            if auth and not user:
+                return
+            req_db, req_collector, req_scheduler = self._resolve_context(user)
+
+            if self.path == "/api/setup" and not req_collector:
+                return self.send_error(404)
+            if self.path == "/api/notifications" and not req_scheduler:
+                return self.send_error(404)
+            if self.path == "/api/admin/users":
+                if not auth or not user or user.get("role") != "admin":
+                    return self._send_bytes(
+                        json.dumps({"message": "需要管理员权限"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
+
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 65536:
@@ -345,37 +420,205 @@ def make_handler(db_path: Path, html_path: Path, collector=None):
                 return self.send_error(400)
             if not isinstance(data, dict):
                 return self.send_error(400)
+
+            if self.path == "/api/admin/users":
+                action = data.get("action")
+                target_sub = str(data.get("sub") or "")
+                if action == "update":
+                    updated, err = auth.users.update_user(
+                        target_sub,
+                        actor_sub=user["sub"],
+                        role=data.get("role"),
+                        enabled=data.get("enabled"),
+                        max_projects=data.get("max_projects"),
+                    )
+                    if err:
+                        return self._send_bytes(
+                            json.dumps({"message": err}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                            HTTPStatus.BAD_REQUEST,
+                        )
+                    users_list = auth.users.list_all()
+                    for u in users_list:
+                        u["project_count"] = workspaces.project_count(u["workspace_id"]) if workspaces else 0
+                    return self._send_bytes(
+                        json.dumps({"message": "用户信息已更新", "users": users_list}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                    )
+                if action == "delete":
+                    ok, msg = auth.users.delete_user(target_sub, actor_sub=user["sub"])
+                    users_list = auth.users.list_all()
+                    for u in users_list:
+                        u["project_count"] = workspaces.project_count(u["workspace_id"]) if workspaces else 0
+                    return self._send_bytes(
+                        json.dumps({"message": msg, "users": users_list}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                    )
+                return self._send_bytes(
+                    json.dumps({"message": "未知操作"}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    HTTPStatus.BAD_REQUEST,
+                )
+
+            if self.path == "/api/notifications":
+                action = data.get("action")
+                cfg_in = data.get("config") if isinstance(data.get("config"), dict) else {}
+                try:
+                    if action == "save":
+                        state = req_scheduler.update_config(cfg_in)
+                        return self._send_bytes(
+                            json.dumps({"message": "定时汇报配置已保存", "state": state}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                        )
+                    if action in ("test_telegram", "test_smtp"):
+                        ch = "telegram" if action == "test_telegram" else "smtp"
+                        ok, msg = req_scheduler.test_channel(ch, cfg_in)
+                        return self._send_bytes(
+                            json.dumps({"message": msg, "state": req_scheduler.public_state()}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                            HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                        )
+                    if action == "send_now":
+                        ok, msg = req_scheduler.send_now(cfg_override=cfg_in, respect_idle=False)
+                        return self._send_bytes(
+                            json.dumps({"message": msg, "state": req_scheduler.public_state()}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                            HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                        )
+                    if action == "preview":
+                        prev = req_scheduler.preview(cfg_in)
+                        return self._send_bytes(
+                            json.dumps({"message": "已生成汇报预览", "preview": prev, "state": req_scheduler.public_state()}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                        )
+                    return self._send_bytes(
+                        json.dumps({"message": "未知操作"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                except ValueError as exc:
+                    return self._send_bytes(
+                        json.dumps({"message": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.BAD_REQUEST,
+                    )
+
+            # Quota check for multi-user mode when adding a new project
+            if auth and user and data.get("action") == "start" and data.get("project") == "new":
+                cur_count = sum(1 for c in req_collector.items.values() if c.project)
+                if cur_count >= int(user.get("max_projects", 5)):
+                    return self._send_bytes(
+                        json.dumps({"message": f"已达到项目配额上限（{user['max_projects']} 个），请联系管理员调整"}).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
+
             if data.get("action") in ("open", "finish", "cancel"):
                 from login_bridge import login_action
-                code, result = login_action(collector, data)
+                code, result = login_action(req_collector, data)
                 return self._send_bytes(json.dumps(result).encode(), "application/json", code)
-            code, message, key = collector.update(data)
+            code, message, key = req_collector.update(data)
             self._send_bytes(json.dumps({"message": message, "project": key}).encode(), "application/json", code)
 
         def do_GET(self) -> None:
-            if collector and not self.local_host():
-                return self.send_error(403)
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
+
+            if parsed.path == "/healthz":
+                return self._send_bytes(b'{"status":"ok"}', "application/json")
+
+            # Keycloak OIDC auth endpoints
+            if auth and parsed.path == "/auth/login":
+                nxt = qs.get("next", ["/"])[0]
+                url = auth.start_login(self.headers.get("Host", "127.0.0.1"), self.headers.get("X-Forwarded-Proto"), nxt)
+                return self._redirect(url)
+            if auth and parsed.path == "/auth/callback":
+                code = qs.get("code", [""])[0]
+                state = qs.get("state", [""])[0]
+                err_param = qs.get("error_description", qs.get("error", [""]))[0]
+                if err_param or not code or not state:
+                    msg = html.escape(err_param or "Keycloak 授权取消或参数缺失")
+                    body = f"<!doctype html><meta charset=utf-8><body style='background:#0b1020;color:#e2e8f0;font-family:sans-serif;padding:40px'><h2>登录失败</h2><p>{msg}</p><a href='/auth/login' style='color:#38bdf8'>重新登录</a></body>".encode("utf-8")
+                    return self._send_bytes(body, "text/html; charset=utf-8", HTTPStatus.FORBIDDEN)
+                user, err, nxt = auth.finish_login(code, state)
+                if err or not user:
+                    err_html = html.escape(err or "未知错误")
+                    body = f"<!doctype html><meta charset=utf-8><body style='background:#0b1020;color:#e2e8f0;font-family:sans-serif;padding:40px'><h2>无法登录</h2><p>{err_html}</p><a href='/auth/login' style='color:#38bdf8'>重试</a></body>".encode("utf-8")
+                    return self._send_bytes(body, "text/html; charset=utf-8", HTTPStatus.FORBIDDEN)
+                cookie = auth.cookie_header_value(auth.sign_session(user["sub"]), secure=self._is_https())
+                return self._redirect(nxt or "/", extra_headers=[("Set-Cookie", cookie)])
+            if auth and parsed.path == "/auth/logout":
+                clear = auth.cookie_header_value("", secure=self._is_https(), max_age=0)
+                target = auth.logout_url(self.headers.get("Host", "127.0.0.1"), self.headers.get("X-Forwarded-Proto"))
+                return self._redirect(target, extra_headers=[("Set-Cookie", clear)])
+
+            if not auth and collector and not self.local_host():
+                return self.send_error(403)
+
+            if parsed.path == "/api/me":
+                if not auth:
+                    return self._send_bytes(b'{"auth_enabled":false}', "application/json")
+                user = auth.verify_cookie_header(self.headers.get("Cookie"))
+                if not user:
+                    return self._send_bytes(b'{"auth_enabled":true,"user":null}', "application/json", HTTPStatus.UNAUTHORIZED)
+                return self._send_bytes(
+                    json.dumps({"auth_enabled": True, "user": user}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+
+            is_api = parsed.path.startswith("/api/")
+            user = self._require_user(is_api=is_api)
+            if auth and not user:
+                return
+
+            if auth and parsed.path == "/admin/users":
+                if user.get("role") != "admin":
+                    return self._send_bytes(b"Forbidden: admin role required", "text/plain", HTTPStatus.FORBIDDEN)
+                return self._send_bytes(html_path.with_name("users.html").read_bytes(), "text/html; charset=utf-8")
+
+            if auth and parsed.path == "/api/admin/users":
+                if user.get("role") != "admin":
+                    return self._send_bytes(
+                        json.dumps({"message": "需要管理员权限"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
+                users_list = auth.users.list_all()
+                for u in users_list:
+                    u["project_count"] = workspaces.project_count(u["workspace_id"]) if workspaces else 0
+                return self._send_bytes(
+                    json.dumps({"current_sub": user["sub"], "users": users_list}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+
+            req_db, req_collector, req_scheduler = self._resolve_context(user)
             key = qs.get("project", ["main"])[0]
-            if collector and parsed.path.startswith("/novnc/"):
+            if req_collector and parsed.path.startswith("/novnc/"):
                 from login_bridge import serve_script
                 return serve_script(self, parsed.path)
-            if collector and parsed.path.startswith("/display/"):
+            if req_collector and parsed.path.startswith("/display/"):
                 from login_bridge import display
                 return display(self, parsed.path)
-            if collector and parsed.path == "/setup":
+            if req_scheduler and parsed.path == "/notifications":
+                return self._send_bytes(html_path.with_name("notifications.html").read_bytes(), "text/html; charset=utf-8")
+            if req_scheduler and parsed.path == "/api/notifications":
+                return self._send_bytes(
+                    json.dumps(req_scheduler.public_state(), ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+            if req_collector and parsed.path == "/setup":
                 return self._send_bytes(html_path.with_name("setup.html").read_bytes(), "text/html; charset=utf-8")
-            if collector and key not in collector.items:
+            if req_collector and key not in req_collector.items:
                 return self._send_bytes(b'{"error":"Unknown project"}', "application/json", 404)
-            if collector and parsed.path == "/api/setup":
-                return self._send_bytes(json.dumps(collector.public(key)).encode(), "application/json")
+            if req_collector and parsed.path == "/api/setup":
+                return self._send_bytes(json.dumps(req_collector.public(key)).encode(), "application/json")
             if parsed.path in ("/", "/index.html", "/dashboard.html"):
                 if not html_path.exists():
                     self._send_bytes(b"dashboard.html not found", "text/plain", HTTPStatus.NOT_FOUND)
                     return
                 body = html_path.read_bytes()
-                if collector:
+                if req_collector:
                     body = body.replace(b"<body>", b"<body data-managed>")
                 self._send_bytes(body, "text/html; charset=utf-8")
                 return
@@ -391,18 +634,18 @@ def make_handler(db_path: Path, html_path: Path, collector=None):
                     limit = 150
                 try:
                     payload = query_dashboard_data(
-                        collector.items[key].db if collector else db_path,
+                        req_collector.items[key].db if req_collector else req_db,
                         range_key=range_key,
                         member_filter=member,
                         kind_filter=kind,
                         search_query=search,
                         limit=limit,
                     )
-                    if collector:
-                        overview = collector.public(key)
+                    if req_collector:
+                        overview = req_collector.public(key)
                         for item in overview["projects"]:
                             try:
-                                item.update(project_counts(collector.items[item["id"]].db, range_key))
+                                item.update(project_counts(req_collector.items[item["id"]].db, range_key))
                             except sqlite3.Error:
                                 item.update(activity=None, online=None)
                         payload["overview"] = overview
@@ -445,17 +688,49 @@ def main() -> None:
         print(f"Exported standalone snapshot to {args.export.resolve()}")
         return
 
+    from auth import KeycloakAuth, KeycloakConfig, UserWorkspaces
+
+    kc_cfg = KeycloakConfig.from_env()
+    auth = KeycloakAuth(kc_cfg, args.db.parent) if kc_cfg.enabled else None
+    workspaces = UserWorkspaces(args.db.parent, managed=args.managed) if auth else None
+
     collector = None
-    if args.managed:
-        from collector import Projects
-        collector = Projects(args.db)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, html_path, collector))
-    print(f"Overleaf Presence Dashboard -> http://{args.host}:{args.port} (DB: {args.db})")
+    scheduler = None
+    if not auth:
+        if args.managed:
+            from collector import Projects
+            collector = Projects(args.db)
+
+        from notifier import ReportScheduler
+
+        def targets_provider() -> list[tuple[str, Path]]:
+            if collector is not None:
+                items = collector.items.copy()
+                return [
+                    (c.name or c.detected_name or (k if k != "main" else args.db.stem), c.db)
+                    for k, c in items.items()
+                    if c.db.exists()
+                ]
+            return [(args.db.stem, args.db)]
+
+        notif_cfg_path = args.db.parent / ".session" / "notifications.json"
+        scheduler = ReportScheduler(notif_cfg_path, targets_provider)
+
+    server = ThreadingHTTPServer(
+        (args.host, args.port),
+        make_handler(args.db, html_path, collector, scheduler, auth, workspaces),
+    )
+    mode_tag = "Keycloak Multi-User" if auth else ("Managed" if args.managed else "Standalone")
+    print(f"Overleaf Presence Dashboard [{mode_tag}] -> http://{args.host}:{args.port} (DB: {args.db})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        if scheduler is not None:
+            scheduler.stop()
+        if workspaces is not None:
+            workspaces.stop_all()
         server.server_close()
 
 

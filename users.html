@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
+<title>用户管理 · Overleaf Monitor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 15% 0,#123337,transparent 55%),#09111e;color:#ecf5fa;font:14px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;color-scheme:dark}
+main{width:min(1080px,95%);margin:4vh auto 8vh}
+article{margin:16px auto;padding:clamp(18px,4vw,28px);border:1px solid #28384f;border-radius:18px;background:#101c2cee;box-shadow:0 24px 60px #0003}
+a{color:#65e2c2;text-decoration:none}
+a:hover{text-decoration:underline}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+h1{font-size:22px;margin:0}
+.sub{color:#94a3b8;font-size:13px;margin-bottom:16px}
+.table-wrap{overflow-x:auto;border:1px solid #24364e;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+thead th{background:#0b1526;color:#94a3b8;text-align:left;padding:10px 12px;border-bottom:1px solid #24364e;white-space:nowrap}
+tbody td{padding:10px 12px;border-bottom:1px solid rgba(148,163,184,.1);vertical-align:middle}
+tbody tr:hover{background:rgba(56,189,248,.04)}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid #334155;background:#0f172a;color:#94a3b8}
+.pill.admin{color:#38bdf8;border-color:rgba(56,189,248,.4);background:rgba(56,189,248,.12)}
+.pill.ok{color:#34d399;border-color:rgba(52,211,153,.4);background:rgba(16,185,129,.12)}
+.pill.off{color:#fb7185;border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.12)}
+select,input,button{font:inherit;border:1px solid #345066;border-radius:8px;padding:5px 9px;background:#0a1524;color:inherit}
+input.quota{width:66px;text-align:center}
+button{cursor:pointer;font-weight:600;font-size:12px}
+button:hover{border-color:#51dcbe}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.danger{color:#fda4af;border-color:rgba(251,113,133,.4)}
+output{display:block;margin-top:14px;color:#65e2c2;font-size:13px}
+output.err{color:#fb7185}
+</style>
+<main>
+  <div class="top">
+    <a href="/">← 返回看板</a>
+    <a href="/auth/logout">退出登录</a>
+  </div>
+  <article>
+    <h1>多用户管理（Keycloak OIDC）</h1>
+    <div class="sub">每位登录用户拥有完全隔离的 Overleaf 项目列表、SQLite 数据库与定时汇报配置。管理员可在此调整用户角色、项目配额或禁用账号。</div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>用户</th>
+            <th>邮箱</th>
+            <th>角色</th>
+            <th>状态</th>
+            <th>项目数 / 配额</th>
+            <th>最近登录</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"><tr><td colspan="7" style="text-align:center;color:#64748b;padding:24px">正在加载…</td></tr></tbody>
+      </table>
+    </div>
+    <output id="out" role="status"></output>
+  </article>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const out = $('#out');
+let currentSub = '';
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function fmtTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString('zh-CN', {hour12: false});
+}
+
+async function api(body) {
+  out.className = '';
+  out.textContent = '正在更新…';
+  const res = await fetch('/api/admin/users', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    out.className = 'err';
+    out.textContent = data.message || '操作失败';
+    return;
+  }
+  out.textContent = data.message || '已更新';
+  render(data.users || []);
+}
+
+function render(users) {
+  const tb = $('#tbody');
+  if (!users.length) {
+    tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:24px">暂无用户记录</td></tr>';
+    return;
+  }
+  tb.innerHTML = users.map(u => {
+    const isSelf = u.sub === currentSub;
+    return `<tr data-sub="${esc(u.sub)}">
+      <td>
+        <strong>${esc(u.display_name || u.username)}</strong>
+        ${isSelf ? ' <span class="pill admin">当前账号</span>' : ''}
+        <div class="mono" style="color:#64748b">${esc(u.username)}</div>
+      </td>
+      <td class="mono" style="color:#94a3b8">${esc(u.email || '-')}</td>
+      <td>
+        <select class="role-sel" ${isSelf ? 'disabled' : ''}>
+          <option value="user" ${u.role === 'user' ? 'selected' : ''}>普通用户 (user)</option>
+          <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>管理员 (admin)</option>
+        </select>
+      </td>
+      <td><span class="pill ${u.enabled ? 'ok' : 'off'}">${u.enabled ? '已启用' : '已禁用'}</span></td>
+      <td>
+        <span class="mono">${u.project_count ?? 0} / </span>
+        <input class="quota" type="number" min="1" max="50" value="${u.max_projects}">
+      </td>
+      <td class="mono" style="color:#94a3b8">${fmtTime(u.last_login_at)}</td>
+      <td style="white-space:nowrap;display:flex;gap:6px;">
+        <button class="btn-save">保存</button>
+        <button class="btn-toggle" ${isSelf ? 'disabled' : ''}>${u.enabled ? '禁用' : '启用'}</button>
+        <button class="btn-del danger" ${isSelf ? 'disabled' : ''}>删除</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  tb.querySelectorAll('tr').forEach(tr => {
+    const sub = tr.dataset.sub;
+    tr.querySelector('.btn-save').onclick = () => api({
+      action: 'update',
+      sub,
+      role: tr.querySelector('.role-sel').value,
+      max_projects: Number(tr.querySelector('.quota').value || 5),
+    });
+    tr.querySelector('.btn-toggle').onclick = () => {
+      const enabled = tr.querySelector('.btn-toggle').textContent === '启用';
+      api({action: 'update', sub, enabled});
+    };
+    tr.querySelector('.btn-del').onclick = () => {
+      if (!confirm('确认删除该用户账号记录？（其历史数据目录将保留在磁盘）')) return;
+      api({action: 'delete', sub});
+    };
+  });
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/admin/users', {cache: 'no-store'});
+    const data = await res.json();
+    if (!res.ok) {
+      out.className = 'err';
+      out.textContent = data.message || '无权限访问用户管理';
+      return;
+    }
+    currentSub = data.current_sub || '';
+    render(data.users || []);
+  } catch (err) {
+    out.className = 'err';
+    out.textContent = '加载失败：' + err.message;
+  }
+}
+load();
+</script>
+</html>

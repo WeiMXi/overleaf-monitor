@@ -479,6 +479,10 @@
           <span id="auto-label">自动刷新 5s</span>
         </button>
         <button class="btn" id="refresh-btn">立即刷新</button>
+        <a class="btn" href="/notifications" id="notif-btn" style="text-decoration:none;">定时汇报</a>
+        <a class="btn" href="/admin/users" id="users-btn" style="text-decoration:none;" hidden>用户管理</a>
+        <span class="pill blue" id="user-badge" hidden></span>
+        <a class="btn" href="/auth/logout" id="logout-btn" style="text-decoration:none;" hidden>退出</a>
       </div>
     </header>
 
@@ -1216,7 +1220,24 @@
     autoBtn.addEventListener('click', () => {
       if (window.__STATIC_DASHBOARD_DATA__) return;
       state.autoRefresh = !state.autoRefresh;
-      syncAutoTimer();
+      if (window.__STATIC_DASHBOARD_DATA__) {
+      const nb = document.getElementById('notif-btn');
+      if (nb) nb.hidden = true;
+    } else {
+      fetch('/api/me', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(me => {
+        if (!me || !me.auth_enabled || !me.user) return;
+        const badge = document.getElementById('user-badge');
+        const logout = document.getElementById('logout-btn');
+        const usersBtn = document.getElementById('users-btn');
+        if (badge) {
+          badge.textContent = (me.user.display_name || me.user.username) + (me.user.role === 'admin' ? ' · Admin' : '');
+          badge.hidden = false;
+        }
+        if (logout) logout.hidden = false;
+        if (usersBtn && me.user.role === 'admin') usersBtn.hidden = false;
+      }).catch(() => {});
+    }
+    syncAutoTimer();
     });
 
     function renderProjects(info) {
@@ -1243,6 +1264,23 @@
       document.querySelector('#range-switcher .active').classList.remove('active');
       rangeButton.classList.add('active');
       state.range = rangeParam;
+    }
+    if (window.__STATIC_DASHBOARD_DATA__) {
+      const nb = document.getElementById('notif-btn');
+      if (nb) nb.hidden = true;
+    } else {
+      fetch('/api/me', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(me => {
+        if (!me || !me.auth_enabled || !me.user) return;
+        const badge = document.getElementById('user-badge');
+        const logout = document.getElementById('logout-btn');
+        const usersBtn = document.getElementById('users-btn');
+        if (badge) {
+          badge.textContent = (me.user.display_name || me.user.username) + (me.user.role === 'admin' ? ' · Admin' : '');
+          badge.hidden = false;
+        }
+        if (logout) logout.hidden = false;
+        if (usersBtn && me.user.role === 'admin') usersBtn.hidden = false;
+      }).catch(() => {});
     }
     syncAutoTimer();
     fetchData();

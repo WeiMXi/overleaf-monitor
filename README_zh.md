@@ -48,6 +48,14 @@
   - 无需在宿主机配 Python 或手动抠 Cookie：一键启动双容器，内置**隔离的临时 Chromium + noVNC 网页登录窗口**（私有 Unix 套接字通信、不挂载数据库、10 分钟自动焚毁）。
   - **多项目同时看守**：同时挂着 3 篇论文？在看板点一下「＋ 添加项目」，每个项目独立进程、独立 SQLite、独立登录态，切换查看互不打扰。
   - 后台每 30 分钟自动同步一次近期修订历史（默认每轮最多 120 条更新、60 个文件 diff），容器重启后自动续上守望。
+- **Telegram & SMTP 定时传书（`notifier.py` + `notifications.html`）**
+  - 内置零依赖后台定时调度器，支持**每日定时（如 22:00）**或**每 N 小时**自动汇总全部监控项目的在线人数、成员活跃分钟数、热点文件与累计贡献排行。
+  - 同时支持 **Telegram Bot**（支持自定义反代 API 地址）与 **SMTP 邮件**（SSL / STARTTLS，自带暗色 HTML 精美战报与纯文本回退）。
+  - 可在看板右上角点击 **「定时汇报」**（`/notifications`）可视化配置、一键测试、预览内容或立即发送，也可配合系统 `crontab` 独立命令行调用。
+- **可选 Keycloak 统一登录 & 多用户隔离（`auth.py` + `users.html`）**
+  - 默认关闭，零侵入；设置 `KEYCLOAK_ENABLED=1` 即可开启标准 **OIDC Authorization Code + PKCE (S256)** 登录与 `HttpOnly` 签名会话，适合课题组/实验室多人共用一台服务器。
+  - **严格按用户隔离**：每位登录用户的 Overleaf 项目、SQLite 数据库、Cookie 会话和定时汇报配置全部独立存放在 `data/users/<用户哈希>/`，互不可见。
+  - 首位登录者（或拥有 `KEYCLOAK_ADMIN_ROLE` / 在 `KEYCLOAK_ADMIN_USERS` 名单中的用户）自动成为管理员，可在 `/admin/users` 页面管理用户角色、项目数量配额或一键启用/禁用账号。
 - **零依赖暗色遥测看板（`dashboard.py` + `dashboard.html`）**
   - 纯 Python 标准库后端 + 无任何外部 CDN 的前端页面，断网也能丝滑打开。
   - 项目总览卡片、顶部 KPI、可点击联动的成员卡片、本地时区活跃时间线、7×24 写作节律热力图、成员贡献占比图与排行榜、按文件归属占比、可搜索的实时事件流一应俱全。
@@ -170,6 +178,37 @@ python3 dashboard.py --db overleaf_presence.db --port 8765
 python3 dashboard.py --db overleaf_presence.db --export report.html
 ```
 
+### 5. 配置 Telegram & SMTP 定时汇报
+
+点击看板右上角 **「定时汇报」**（或直接访问 `/notifications`），即可配置每日定时或固定间隔的自动战报推送（支持 Telegram Bot 与 QQ/163/Gmail 等 SMTP 邮箱，配置保存在 `.session/notifications.json`，权限 `0600`，Token 和密码不会回显到网页）。
+
+也可以在命令行预览或配合 `crontab` 定时发送：
+
+```bash
+# 仅在终端预览汇报内容（不发送）
+python3 notifier.py --db overleaf_presence.db --range 24h --dry-run
+
+# 读取已保存配置（或环境变量 TG_BOT_TOKEN / SMTP_HOST 等）立即发送一次
+python3 notifier.py --db overleaf_presence.db --send-now
+```
+
+### 6. 可选：对接 Keycloak 登录与多用户管理
+
+如果打算给整个课题组一起部署，可以通过环境变量一键开启 Keycloak OIDC 登录（默认关闭）：
+
+```bash
+KEYCLOAK_ENABLED=1 \
+KEYCLOAK_ISSUER=https://auth.example.com/realms/my-realm \
+KEYCLOAK_CLIENT_ID=overleaf-monitor \
+KEYCLOAK_CLIENT_SECRET=<可选客户端密钥> \
+PUBLIC_BASE_URL=https://monitor.example.com \
+./start.sh
+```
+
+- 在 Keycloak 客户端的 **Valid Redirect URIs** 中添加 `<PUBLIC_BASE_URL>/auth/callback`（本地测试为 `http://127.0.0.1:8766/auth/callback`）。
+- 首位登录的用户（或命中 `KEYCLOAK_ADMIN_ROLE` / `KEYCLOAK_ADMIN_USERS`）自动获得 `admin` 权限，看板右上角会出现 **「用户管理」** 入口（`/admin/users`），可调整成员角色、项目配额或禁用账号。
+- 如需关闭自动注册，可设置 `ALLOW_SELF_REGISTRATION=0`。
+
 ---
 
 ## SQLite 数据表一览
@@ -202,6 +241,10 @@ overleaf-monitor/
 ├── login_bridge.py                # 看板与登录容器间的私有 Unix 套接字桥接
 ├── login.py                       # 可选的宿主机浏览器登录辅助脚本
 ├── setup.html                     # 网页首次配置与登录管理界面
+├── notifier.py                    # 零依赖 Telegram & SMTP 定时汇报与调度器
+├── notifications.html             # 定时汇报可视化配置与测试界面
+├── auth.py                        # 可选 Keycloak OIDC (PKCE) 登录与多用户工作区隔离
+├── users.html                     # 管理员多用户管理界面 (/admin/users)
 ├── overleaf_presence_monitor.py   # 被动 Playwright 监控脚本 + SQLite/JSONL 写入
 ├── git_contributions.py           # Git 与 Overleaf 历史贡献量化分析
 ├── dashboard.py                   # 标准库 HTTP 服务、JSON API 与静态报告导出

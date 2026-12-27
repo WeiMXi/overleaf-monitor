@@ -37,6 +37,14 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
   - Built-in web sign-in flow powered by an isolated temporary Chromium + noVNC container (no host Python or manual cookie copying required; connects over a private Unix socket with no DB mount and auto-expires after 10 minutes).
   - **Concurrent multi-project monitoring**: Add and switch between multiple Overleaf projects from the dashboard; each project runs its own isolated collector, database, and session under `data/projects/<project-id>/`.
   - Background history sync runs automatically every 30 minutes (up to 120 updates and 60 file diffs per cycle) and resumes on container restart.
+- **Scheduled Telegram & SMTP Reporting (`notifier.py` + `notifications.html`)**
+  - Zero-dependency background scheduler built into `dashboard.py` (supports daily `HH:MM` or every-`N`-hours intervals, custom timezones, optional skip-if-idle, and multi-project aggregation).
+  - Delivers formatted HTML digests to **Telegram Bots** (with optional custom API base/reverse proxy) and **SMTP email** (`SSL`/`STARTTLS`, plain-text + dark HTML email).
+  - Configure, test, preview, or trigger an immediate report from `/notifications` in the dashboard, or run `notifier.py --send-now` from cron.
+- **Optional Keycloak OIDC & Multi-User Management (`auth.py` + `users.html`)**
+  - Disabled by default; enable via `KEYCLOAK_ENABLED=1` with standard OIDC Authorization Code Flow + PKCE (S256) and HMAC-signed `HttpOnly` session cookies (zero extra dependencies).
+  - Strict per-user workspace isolation under `data/users/<user-hash>/` (each user has their own Overleaf projects, SQLite databases, Overleaf sessions, and Telegram/SMTP schedules).
+  - First signed-in user (or members with `KEYCLOAK_ADMIN_ROLE` / `KEYCLOAK_ADMIN_USERS`) becomes `admin`, unlocking the `/admin/users` console to manage roles, per-user project quotas, and account enable/disable status.
 - **Interactive Telemetry Dashboard (`dashboard.py` + `dashboard.html`)**
   - Zero third-party Python or frontend CDN dependencies — works completely offline.
   - Multi-project overview cards, real-time KPI cards, clickable collaborator filter cards, local-timezone activity timeline, 7×24 writing-rhythm heatmap, contribution share charts & leaderboard, file editing hotspots, and searchable live event stream.
@@ -161,6 +169,37 @@ python3 dashboard.py --db overleaf_presence.db --port 8765
 python3 dashboard.py --db overleaf_presence.db --export report.html
 ```
 
+### 5. Scheduled Telegram & SMTP Reports
+
+Open [http://127.0.0.1:8766/notifications](http://127.0.0.1:8766/notifications) (or click **定时汇报** in the dashboard top bar) to configure daily or interval digests via **Telegram Bot** and/or **SMTP email**. Settings are stored locally in `.session/notifications.json` (`0600`) and secrets are never echoed back to the browser.
+
+You can also run one-shot reports or cron jobs from the CLI:
+
+```bash
+# Preview the generated report without sending
+python3 notifier.py --db overleaf_presence.db --range 24h --dry-run
+
+# Send immediately using saved config or env vars (TG_BOT_TOKEN, TG_CHAT_ID, SMTP_HOST, ...)
+python3 notifier.py --db overleaf_presence.db --send-now
+```
+
+### 6. Optional Keycloak SSO & Multi-User Mode
+
+For lab/team deployments, enable Keycloak OIDC authentication via environment variables (disabled by default):
+
+```bash
+KEYCLOAK_ENABLED=1 \
+KEYCLOAK_ISSUER=https://auth.example.com/realms/my-realm \
+KEYCLOAK_CLIENT_ID=overleaf-monitor \
+KEYCLOAK_CLIENT_SECRET=<optional-secret> \
+PUBLIC_BASE_URL=https://monitor.example.com \
+./start.sh
+```
+
+- Configure the Valid Redirect URI in Keycloak as `<PUBLIC_BASE_URL>/auth/callback` (e.g., `http://127.0.0.1:8766/auth/callback` for local testing).
+- The first user to sign in (or users matching `KEYCLOAK_ADMIN_ROLE` / `KEYCLOAK_ADMIN_USERS`) automatically gets `admin` privileges and can manage users, roles, and project quotas at `/admin/users`.
+- Set `ALLOW_SELF_REGISTRATION=0` to restrict access to admin-approved accounts only.
+
 ---
 
 ## SQLite Schema
@@ -193,6 +232,10 @@ overleaf-monitor/
 ├── login_bridge.py                # Private Unix-socket bridge between dashboard and login container
 ├── login.py                       # Optional host-browser Playwright sign-in helper
 ├── setup.html                     # Web setup & login management UI
+├── notifier.py                    # Zero-dependency Telegram & SMTP scheduled reporter
+├── notifications.html             # Web UI for configuring & testing scheduled reports
+├── auth.py                        # Optional Keycloak OIDC (PKCE) & multi-user workspace manager
+├── users.html                     # Admin user management console (/admin/users)
 ├── overleaf_presence_monitor.py   # Passive Playwright monitor + SQLite/JSONL writer
 ├── git_contributions.py           # Git & Overleaf Web History contribution analyzer
 ├── dashboard.py                   # Stdlib HTTP server, JSON API & static HTML exporter
