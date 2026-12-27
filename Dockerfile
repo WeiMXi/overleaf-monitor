@@ -1,9 +1,10 @@
 FROM python:3.13-slim
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir playwright==1.66.0 && playwright install --with-deps chromium
 RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY dashboard.py dashboard.html git_contributions.py overleaf_presence_monitor.py collector.py setup.html browser_login.py login_bridge.py notifier.py notifications.html auth.py users.html ./
+COPY --chmod=644 dashboard.py dashboard.html git_contributions.py overleaf_presence_monitor.py collector.py setup.html browser_login.py login_bridge.py notifier.py notifications.html auth.py users.html ./
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 USER 1000:1000
 EXPOSE 8765

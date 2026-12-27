@@ -7,3 +7,8 @@
 !setup.html
 !browser_login.py
 !login_bridge.py
+
+!notifier.py
+!notifications.html
+!auth.py
+!users.html
