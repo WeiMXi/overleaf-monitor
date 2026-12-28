@@ -1,0 +1,91 @@
+name: Docker Release
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: docker-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Linux AMD64 image
+        run: |
+          docker compose config --quiet
+          docker build --platform linux/amd64 --pull \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t overleaf-monitor:local .
+
+      - name: Test image without external network access
+        run: |
+          docker run --rm --init --network none --read-only --shm-size 512m \
+            --tmpfs /tmp:mode=1777 --tmpfs /bridge:mode=1777 \
+            -v "$GITHUB_WORKSPACE/tests:/app/tests:ro" -e PYTHONPATH=/app \
+            overleaf-monitor:local python -m unittest discover -s tests
+          docker run --rm --init --network none --read-only --shm-size 512m \
+            --tmpfs /tmp:mode=1777 --tmpfs /bridge:mode=1777 \
+            -v "$GITHUB_WORKSPACE/tests:/app/tests:ro" -e PYTHONPATH=/app \
+            overleaf-monitor:local python tests/managed_smoke.py
+
+      - name: Package image and offline installer
+        run: |
+          set -euo pipefail
+          mkdir -p dist/overleaf-monitor
+          docker save overleaf-monitor:local | gzip -1 > dist/overleaf-monitor-linux-amd64.tar.gz
+          cd dist
+          gzip -t overleaf-monitor-linux-amd64.tar.gz
+          git -C .. archive HEAD -- start.sh compose.yaml README.md README_zh.md LICENSE \
+            Dockerfile .dockerignore assets/logo.svg dashboard.py dashboard.html setup.html \
+            git_contributions.py overleaf_presence_monitor.py collector.py history_sync.py \
+            login.py browser_login.py login_bridge.py notifier.py notifications.html auth.py users.html | tar -x -C overleaf-monitor
+          ln overleaf-monitor-linux-amd64.tar.gz overleaf-monitor/
+          test -x overleaf-monitor/start.sh
+          tar -cf overleaf-monitor-offline-amd64.tar overleaf-monitor
+          sha256sum overleaf-monitor-linux-amd64.tar.gz overleaf-monitor-offline-amd64.tar > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          tag=latest
+          flags=(--latest)
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            tag="preview-$(printf '%s' "$GITHUB_REF" | sha256sum | cut -c1-16)"
+            flags=(--prerelease --latest=false)
+          fi
+          title="Overleaf Monitor · Linux AMD64 · ${GITHUB_SHA:0:8}"
+          notes="Commit: $GITHUB_SHA
+
+          Download **overleaf-monitor-offline-amd64.tar** for Docker Compose, or **overleaf-monitor-linux-amd64.tar.gz** for docker load. Verify downloads with SHA256SUMS.
+
+          ~~~sh
+          tar -xf overleaf-monitor-offline-amd64.tar
+          cd overleaf-monitor
+          ./start.sh
+          ~~~"
+          assets=(dist/overleaf-monitor-linux-amd64.tar.gz dist/overleaf-monitor-offline-amd64.tar dist/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+              -f sha="$GITHUB_SHA" -F force=true --silent
+            gh release edit "$tag" --title "$title" --notes "$notes" "${flags[@]}"
+          else
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "$title" --notes "$notes" "${flags[@]}"
+          fi

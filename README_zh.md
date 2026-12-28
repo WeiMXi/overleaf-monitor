@@ -6,6 +6,10 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
+[下载 Linux AMD64 离线包](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [镜像和 SHA256SUMS](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [手动构建](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
+
+每次推送或手动运行都会构建和测试镜像。默认分支更新 `latest`，其他分支和标签各自更新预发布版。解压离线包后，在 `overleaf-monitor` 目录执行 `./start.sh`。
+
 > *“他们以余火为誓，终日守望于 Overleaf 的深渊之前——只为确认导师究竟有没有点开那篇 `main.tex`。”*
 
 ---

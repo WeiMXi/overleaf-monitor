@@ -6,6 +6,10 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
+[Linux AMD64 offline bundle](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [Image and SHA256SUMS](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [Run workflow](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
+
+Pushes and manual runs build and test the image. The default branch updates `latest`. Each other ref updates its own prerelease. Extract the bundle and run `./start.sh` in `overleaf-monitor`.
+
 A lightweight, passive **Overleaf collaboration telemetry & contribution analytics** toolkit. It observes authenticated Overleaf project pages via Playwright, logs real-time collaborator presence and cursor activity into SQLite (WAL mode), quantifies author contributions from Git or Overleaf's revision history, and serves a zero-dependency interactive HTML dashboard — runnable either via **one-click Docker Compose** (with built-in web sign-in and multi-project monitoring) or directly with local Python.
 
 > **Authorized & Passive Use Only:** This tool passively observes browser events on projects you are authorized to access. It never bypasses authentication or sends synthetic collaboration-protocol commands. Keep the dashboard bound to trusted `localhost` and never expose or share your session data directory.
