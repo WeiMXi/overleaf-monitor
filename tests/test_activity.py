@@ -1,4 +1,5 @@
 """Dashboard aggregates must ignore reconnects without mutating raw events."""
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -30,7 +31,7 @@ class ActivityTest(unittest.TestCase):
         ))
 
     def raw(self):
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             return conn.execute("SELECT * FROM events ORDER BY id").fetchall()
 
     def test_monitor_reloads_are_not_activity(self):

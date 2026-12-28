@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from contextlib import closing
 import sqlite3
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
 
-from git_contributions import history_from_page, load_cached_commit_ids, save_contributions
+from history_sync import HistorySync, failure_message
 from overleaf_presence_monitor import Monitor, SQLiteStore
 
 BASE = os.environ.get("OVERLEAF_BASE_URL", "https://www.overleaf.com").strip().rstrip("/") or "https://www.overleaf.com"
@@ -98,8 +99,14 @@ class Collector:
         self.task = None
         self.config = None
         self.status = "等待配置"
+        self.sync = HistorySync(db)
+        self.trigger = "启动"
         self.history = "未启动"
-        with sqlite3.connect(db) as conn:
+        self.history_due = 0
+        self.history_finished = None
+        self.history_busy = False
+        self.history_paused = False
+        with closing(sqlite3.connect(db)) as conn:
             row = conn.execute("SELECT project_url FROM events WHERE project_url IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
             self.project = row[0] if row else ""
         if self.metadata.exists():
@@ -123,7 +130,29 @@ class Collector:
 
     def public(self):
         return dict(url=self.project, configured=self.config is not None,
-                    status=self.status, history=self.history)
+                    status=self.status, history=self.history,
+                    syncing=self.history_busy, paused=self.history_paused)
+
+    def sync_details(self):
+        scheduled = self.config and not self.history_busy and not self.history_paused and self.history_due
+        return dict(log=self.sync.entries,
+                    next_at=time.time() + max(0, self.history_due - time.monotonic()) if scheduled else None)
+
+    async def request_history(self, manual):
+        """Coalesce requests on the same event loop as the scheduled sync."""
+        if not self.config or self.history_paused:
+            return "请先连接项目或重新登录"
+        if self.history_busy:
+            return "已有同步任务，正在等待结果"
+        now = time.monotonic()
+        cooldown = 10 if manual else 60
+        if self.history_finished is not None and now - self.history_finished < cooldown:
+            return f"刚刚已尝试同步，请在 {int(cooldown - (now - self.history_finished)) + 1} 秒后重试"
+        self.trigger = "手动刷新" if manual else "打开看板"
+        self.history_due = 0
+        self.history = "等待同步"
+        self.history_busy = True
+        return "已请求历史同步"
 
     def save(self, config, name):
         if config:
@@ -150,6 +179,10 @@ class Collector:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
         self.config = config
+        self.trigger = "启动"
+        self.history_due = 0
+        self.history_finished = None
+        self.history_busy = self.history_paused = False
         self.history = "等待同步" if config else "未启动"
         self.status = "正在连接" if config else "已停止"
         if config:
@@ -175,16 +208,22 @@ class Collector:
                 self.status = "采集异常，30 秒后重试"
             await asyncio.sleep(30)
 
+    def _progress(self, message):
+        self.history = message
+
     async def watch(self, monitor, task):
-        due = 0
+        self.history_due = 0
+        self.history_paused = False
         title_due = 0
-        pid = self.project.rsplit("/", 1)[1]
         while not task.done():
             await asyncio.sleep(2)
             page = monitor.page
             if monitor.access_denied or monitor.state == "manual_intervention" or (
                     page and page.url not in ("about:blank", "") and not page.url.startswith(self.project)):
+                self.history_paused = True
+                self.history_busy = False
                 self.history = "同步暂停"
+                self.sync.record("同步暂停 · 请重新登录或检查项目权限")
                 self.status = "请重新登录或检查项目权限"
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -208,18 +247,25 @@ class Collector:
                 except Exception:
                     # A navigation may invalidate the page while the editor loads.
                     title_due = time.monotonic() + 5
-            if time.monotonic() < due:
+            if time.monotonic() < self.history_due:
                 continue
-            self.history = "同步中"
+            self.history_busy = True
             try:
-                cached = load_cached_commit_ids(self.db, pid)
-                commits, note = await history_from_page(page, pid, cached)
-                save_contributions(self.db, "overleaf_history", pid, self.project, commits, [], note)
+                await self.sync.sync(page, self.project, self.trigger, self._progress)
                 self.history = "已同步 · 每 30 分钟更新"
-                due = time.monotonic() + 1800
-            except Exception:
-                self.history = "同步失败，请检查登录和网络 · 5 分钟后重试"
-                due = time.monotonic() + 300
+                delay = 1800
+                self.trigger = "定时"
+            except asyncio.CancelledError:
+                self.sync.record("同步中断 · 下次同步将复用已完成的批次")
+                raise
+            except Exception as exc:
+                self.history = f"同步失败 · {failure_message(exc)} · 5 分钟后重试"
+                self.sync.record(self.history)
+                delay = 300
+                self.trigger = "失败重试"
+            self.history_finished = time.monotonic()
+            self.history_due = self.history_finished + delay
+            self.history_busy = False
         await task
 
 
@@ -241,9 +287,23 @@ class Projects:
         items = self.items.copy()
         projects = [dict(id=k, name=c.name or c.detected_name, alias=c.name, **c.public()) for k, c in items.items()]
         current = next(p for p in projects if p["id"] == key)
-        return dict(**current, base_url=BASE, projects=projects)
+        return dict(**current, base_url=BASE, projects=projects, sync=items[key].sync_details())
 
     def update(self, data):
+        # Refreshes only signal the existing worker. They never change login settings.
+        if data.get("action") == "sync":
+            key = data.get("project", "main")
+            current = self.items.get(key) if isinstance(key, str) else None
+            if not current:
+                return 404, "未知项目", None
+            future = asyncio.run_coroutine_threadsafe(
+                current.request_history(data.get("manual") is True), self.loop)
+            try:
+                message = future.result(timeout=5)
+            except TimeoutError:
+                future.cancel()
+                return 503, "采集服务繁忙，请稍后刷新", key
+            return 200, message, key
         if not self.lock.acquire(blocking=False):
             return 409, "正在验证其他项目，请稍后重试", None
         try:

@@ -14,12 +14,18 @@ from dashboard import make_handler, ThreadingHTTPServer, query_dashboard_data
 
 URL = "https://www.overleaf.com/project/" + "a" * 24
 expired = threading.Event()
+history_calls = []
+limited = threading.Event()
 
 
 async def respond(route):
     if expired.is_set() or "session=demo" not in (await route.request.all_headers()).get("cookie", ""):
         await route.fulfill(status=401, body="login")
     elif "/updates?" in route.request.url:
+        history_calls.append(route.request.url)
+        if limited.is_set():
+            await route.fulfill(status=429, body="private response")
+            return
         await route.fulfill(json={"updates": [{"fromV": 1, "toV": 2, "meta": {"users": [{"name": "Alice" if URL in route.request.url else "Bob"}]}}]})
     else:
         await route.fulfill(content_type="text/html; charset=utf-8", body="<title>论文 A - Overleaf, Online LaTeX Editor</title>")
@@ -53,6 +59,9 @@ def run(folder):
         t = b.new_page()
         t.set_default_timeout(10000)
         t.goto(root)
+        assert t.request.get(root + "/assets/logo.svg").ok
+        t.get_by_text("此项目尚未连接", exact=False).wait_for()
+        assert "git_contributions.py" not in t.inner_text("#contrib-body")
         t.click('#setup-link')
         t.fill('#url', URL)
         t.select_option("#reuse", "")
@@ -74,6 +83,43 @@ def run(folder):
         assert collector.file.stat().st_mode & 0o777 == 0o600
         assert "demo" not in t.request.get(root + "/api/setup").text()
         assert t.request.post(root + "/api/setup", data={"action":"forget"}).status == 403
+        # Age the cache without waiting a minute, then exercise real page events.
+        count = len(history_calls)
+        collector.history_finished -= 61
+        t.reload()
+        t.wait_for_selector("#contrib-body tbody")
+        wait_until(lambda: len(history_calls) > count and not collector.history_busy)
+        t.reload()
+        t.wait_for_selector("#contrib-body tbody")
+        assert not collector.history_busy and len(history_calls) == count + 1
+        collector.history_finished -= 11
+        t.click("#refresh-btn")
+        wait_until(lambda: len(history_calls) == count + 2 and not collector.history_busy)
+        assert 1790 < collector.history_due - time.monotonic() <= 1800
+        collector.history_finished -= 11
+        t.reload()
+        t.wait_for_selector('#history-now:enabled')
+        t.click('#history-now')
+        wait_until(lambda: len(history_calls) == count + 3 and not collector.history_busy)
+        t.reload()
+        t.wait_for_selector('#history-now:enabled')
+        assert "增量同步完成" in t.locator('#history-log').text_content()
+        assert "上次成功" in t.inner_text('#contrib-sync-info')
+        assert '下次同步' in t.inner_text('#history-next')
+        collector.history_due = 0
+        wait_until(lambda: len(history_calls) == count + 4 and not collector.history_busy)
+        limited.set()
+        collector.history_due = 0
+        wait_until(lambda: "429" in collector.history and not collector.history_busy)
+        assert 290 < collector.history_due - time.monotonic() <= 300
+        t.reload()
+        t.get_by_text("修订列表 HTTP 429", exact=False).first.wait_for()
+        assert "private response" not in t.inner_text("body")
+        assert "Alice" in t.inner_text("#contrib-body")
+        limited.clear()
+        collector.history_finished -= 11
+        t.click("#history-now")
+        wait_until(lambda: collector.history.startswith("已同步"))
         second = "b" * 24
         t.click("#add-project")
         t.fill("#name", "Beta")

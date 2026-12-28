@@ -545,7 +545,19 @@
           Git / 历史贡献量化分析
           <span class="pill blue" id="contrib-source-pill">未同步</span>
         </h2>
-        <span class="pill" id="contrib-sync-info">运行 git_contributions.py 同步提交记录</span>
+        <span class="pill" id="contrib-sync-info">正在读取同步状态…</span>
+      </div>
+      <div id="history-panel" hidden>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:13px">
+          <span id="history-status" role="status"></span>
+          <span id="history-next" style="color:var(--muted)"></span>
+          <button class="btn active" id="history-now" style="margin-left:auto">立即同步历史</button>
+        </div>
+        <div id="history-feedback" role="status" style="font-size:13px;color:var(--muted)"></div>
+        <details style="margin:12px 0 20px;font-size:13px">
+          <summary style="cursor:pointer;color:var(--accent)">同步日志（最近 30 条）</summary>
+          <div id="history-log" style="max-height:230px;overflow:auto;line-height:2"></div>
+        </details>
       </div>
       <div id="contrib-body"></div>
     </section>
@@ -1037,14 +1049,23 @@
 
       if (lastRun) {
         srcPill.textContent = lastRun.source === 'git' ? 'Git Repo' : 'Overleaf History';
-        syncInfo.textContent = `最近同步 ${fmtTime(lastRun.synced_at)} · ${lastRun.commits_synced} 条记录`;
+        syncInfo.textContent = `上次成功 ${fmtTime(lastRun.synced_at)} · 写入 ${lastRun.commits_synced} 条`;
       } else {
         srcPill.textContent = '未同步';
-        syncInfo.textContent = '运行 git_contributions.py 同步提交记录';
+        syncInfo.textContent = '上次成功 · 暂无记录';
       }
 
       if (!authors.length) {
-        body.innerHTML = `<div class="empty">暂无 Git / 历史贡献数据。运行 <span class="mono">python3 git_contributions.py --project-url &lt;URL&gt;</span> 即可拉取并分析各成员贡献。</div>`;
+        const info = state.data.overview;
+        let message = '当前数据中没有历史贡献记录。';
+        if (info) {
+          if (!info.configured) message = '此项目尚未连接 Overleaf。请由项目管理者在上方完成一次登录，其他成员无需操作。';
+          else if (info.paused) message = '历史同步已暂停，请由项目管理者检查登录状态和项目权限。';
+          else if (info.syncing || info.history === '等待同步') message = '服务器正在同步项目历史，完成后会自动显示各成员贡献。';
+          else if (info.history.startsWith('同步失败')) message = info.history;
+          else message = '暂未发现项目修订记录。服务器每 30 分钟同步一次，也可点击「立即刷新」。';
+        }
+        body.innerHTML = `<div class="empty">${esc(message)}</div>`;
         return;
       }
 
@@ -1203,7 +1224,39 @@
       fetchData();
     });
 
-    document.getElementById('refresh-btn').addEventListener('click', fetchData);
+    let syncCheck, feedbackTimer;
+    const historyButton = document.getElementById('history-now');
+    function feedback(text) {
+      const el = document.getElementById('history-feedback');
+      el.textContent = text;
+      clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => el.textContent = '', 6000);
+    }
+    historyButton.addEventListener('click', () => refreshProject(true));
+    async function refreshProject(manual) {
+      if (!document.body.hasAttribute('data-managed') || window.__STATIC_DASHBOARD_DATA__) {
+        return fetchData();
+      }
+      const button = document.getElementById('refresh-btn');
+      button.disabled = historyButton.disabled = true;
+      try {
+        const res = await fetch('/api/setup', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action: 'sync', project: projectKey, manual})
+        });
+        if (!res.ok) throw new Error('请求失败');
+        const result = await res.json();
+        if (manual) feedback(result.message);
+        await fetchData();
+      } catch {
+        await fetchData();
+        feedback('未能请求历史同步，请稍后刷新');
+      } finally {
+        button.disabled = false;
+        historyButton.disabled = !state.data?.overview?.configured || state.data.overview.paused || state.data.overview.syncing;
+      }
+    }
+    document.getElementById('refresh-btn').addEventListener('click', () => refreshProject(true));
 
     const autoBtn = document.getElementById('auto-btn');
     const autoDot = document.getElementById('auto-dot');
@@ -1258,6 +1311,20 @@
         </a>`).join('');
       document.getElementById('monitor-status').textContent = title(info) + ' · ' + info.status;
       document.getElementById('sync-state').textContent = '历史记录 · ' + info.history;
+      document.getElementById('history-panel').hidden = false;
+      historyButton.disabled = !info.configured || info.paused || info.syncing;
+      historyButton.textContent = info.syncing ? '同步中…' : '立即同步历史';
+      const status = document.getElementById('history-status');
+      status.textContent = !info.configured ? '项目未连接' : info.paused ? info.status : info.history;
+      status.style.color = info.paused || info.history.startsWith('同步失败') ? 'var(--amber)' : 'var(--text)';
+      const {next_at, log} = info.sync;
+      document.getElementById('history-next').textContent = next_at
+        ? '下次同步 ' + fmtTime(next_at * 1000) : '下次同步 · ' + (info.syncing ? '本轮完成后安排' : '待连接');
+      document.getElementById('history-log').innerHTML = log.map(row =>
+        `<div><span class="mono" style="color:var(--muted)">${esc(fmtTime(row.at))}</span> · ${esc(row.message)}</div>`
+      ).join('') || '暂无同步日志';
+      clearTimeout(syncCheck);
+      if (info.syncing && !state.autoRefresh) syncCheck = setTimeout(fetchData, 3000);
       const link = document.getElementById('setup-link');
       link.href = '/setup?project=' + info.id;
       link.textContent = info.configured ? '管理登录' : '开始配置';
@@ -1287,7 +1354,7 @@
       }).catch(() => {});
     }
     syncAutoTimer();
-    fetchData();
+    refreshProject(false);
   </script>
 </body>
 </html>

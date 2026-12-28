@@ -37,7 +37,7 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
   - Built-in web sign-in flow powered by an isolated temporary Chromium + noVNC container (no host Python or manual cookie copying required; connects over a private Unix socket with no DB mount and auto-expires after 10 minutes).
   - **Self-hosted Overleaf support**: Works with official `https://www.overleaf.com` as well as custom self-hosted instances (custom domain, port, HTTP LAN URL, or subpath like `https://tex.example.com/overleaf/project/<id>`).
   - **Concurrent multi-project monitoring**: Add and switch between multiple Overleaf projects from the dashboard; each project runs its own isolated collector, database, and session under `data/projects/<project-id>/`.
-  - Background history sync runs automatically every 30 minutes (up to 120 updates and 60 file diffs per cycle) and resumes on container restart.
+  - The first managed sync reads all revisions and file diffs available to the signed-in account. Older installations also run one full backfill. Completed batches survive interruptions. Later runs stop at the last successful revision and check for changes every 30 minutes.
 - **Scheduled Telegram & SMTP Reporting (`notifier.py` + `notifications.html`)**
   - Zero-dependency background scheduler built into `dashboard.py` (supports daily `HH:MM` or every-`N`-hours intervals, custom timezones, optional skip-if-idle, and multi-project aggregation).
   - Delivers formatted HTML digests to **Telegram Bots** (with optional custom API base/reverse proxy) and **SMTP email** (`SSL`/`STARTTLS`, plain-text + dark HTML email).
@@ -73,7 +73,9 @@ Open the local setup wizard at [http://127.0.0.1:8766/setup](http://127.0.0.1:87
 - **Cookie / storage-state import (Optional)**: Paste the Overleaf request `Cookie` header or upload a Cookie JSON / Playwright storage-state file, then test and start.
 - **Host browser helper (Optional)**: Useful if your SSO/IdP requires a local browser or hardware security key — install local Playwright (see below) and run `.venv/bin/python login.py` (use `--port <PORT>` if customized).
 
-Once verified, the dashboard at [http://127.0.0.1:8766/](http://127.0.0.1:8766/) refreshes every 5 seconds and automatically syncs revision history every 30 minutes.
+Once verified, the dashboard at [http://127.0.0.1:8766/](http://127.0.0.1:8766/) refreshes every 5 seconds and automatically syncs revision history every 30 minutes. Opening or reloading a project requests another sync if the previous run finished at least 60 seconds ago. Manual refresh uses a 10-second cooldown. Concurrent requests share the same project sync. The five-second dashboard poll only reads local data.
+
+The contributions panel shows the last successful sync, the next scheduled attempt and the latest 30 log entries per project. Use **立即同步历史** to request an update. Failed runs keep the previous data and retry after five minutes. If access expires, reconnect the project. Overleaf permissions and retention determine which revisions are available.
 
 ### 3. Monitor Multiple Projects
 

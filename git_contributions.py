@@ -28,7 +28,7 @@ import sqlite3
 import subprocess
 import sys
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 
 TEXT_EXTS = {
@@ -91,6 +91,13 @@ def init_contrib_schema(conn: sqlite3.Connection) -> None:
             surviving_lines INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL,
             PRIMARY KEY (project_id, author_key, file)
+        );
+
+        CREATE TABLE IF NOT EXISTS history_heads (
+            project_id TEXT PRIMARY KEY, revision TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS history_done (
+            project_id TEXT, revision TEXT, PRIMARY KEY(project_id, revision)
         );
 
         CREATE TABLE IF NOT EXISTS contrib_runs (
@@ -320,41 +327,75 @@ async def fetch_overleaf_history(
             await ctx.close()
 
 
-async def history_from_page(page, project_id, existing_done, max_updates=120, max_diffs=60):
-    """Use an authenticated editor page without opening a competing browser profile."""
+class HistoryError(RuntimeError):
+    """Only safe, locally generated messages may be shown in the dashboard."""
+
+
+async def history_json(page, path, field):
+    label = "修订列表" if field == "updates" else "文件差异"
+    try:
+        result = await asyncio.wait_for(page.evaluate(
+            """async path => {
+                const response = await fetch(path, {signal: AbortSignal.timeout(40000)});
+                if (response.redirected && /\\/login/.test(response.url)) return {status: 401};
+                return {status: response.status, body: response.ok
+                    ? await response.json().catch(() => null) : null};
+            }""", path), timeout=45)
+    except asyncio.TimeoutError:
+        raise HistoryError(f"{label}请求超时") from None
+    except Exception as exc:
+        reason = "请求超时" if "Timeout" in str(exc) else "网络中断或编辑器页面已刷新"
+        raise HistoryError(f"{label}请求失败，{reason}") from None
+    status = result["status"]
+    if status != 200:
+        reason = {401: "登录已失效，请重新登录", 403: "无权读取，请检查项目权限",
+                  404: "记录或接口不存在", 429: "请求过于频繁，稍后重试"}.get(status, "服务器请求失败")
+        raise HistoryError(f"{label} HTTP {status}，{reason}")
+    body = result.get("body")
+    if not isinstance(body, dict) or not isinstance(body.get(field), list):
+        raise HistoryError(f"{label}响应格式异常，请检查登录和接口兼容性")
+    return body
+
+
+def history_prefix(page, project_id):
     # Derive base path prefix for subpath self-hosted deployments (e.g. /overleaf)
     page_path = urlparse(getattr(page, "url", "") or "").path
     marker = f"/project/{project_id}"
     base_prefix = page_path.split(marker, 1)[0].rstrip("/") if marker in page_path else ""
-    api_prefix = f"{base_prefix}/project/{project_id}"
+    return f"{base_prefix}/project/{project_id}"
 
-    # Paginate /updates until exhausted or max_updates reached (0 = unlimited)
-    all_updates: list[dict[str, Any]] = []
-    before_ts: int | None = None
-    while max_updates == 0 or len(all_updates) < max_updates:
-        qs = "min_count=50" + (f"&before={before_ts}" if before_ts is not None else "")
-        res = await page.evaluate(
-            """async (url) => {
-                const r = await fetch(url);
-                if (!r.ok) return {status: r.status, body: await r.text()};
-                return {status: r.status, body: await r.json()};
-            }""",
-            f"{api_prefix}/updates?{qs}",
-        )
-        if res["status"] != 200 or not isinstance(res["body"], dict) or "updates" not in res["body"]:
-            raise RuntimeError("History API unavailable")
-        batch = res["body"].get("updates") or []
-        if not batch:
-            break
-        all_updates.extend(batch)
-        next_before = res["body"].get("nextBeforeTimestamp")
-        if not next_before or next_before == before_ts:
-            break
-        before_ts = next_before
 
-    if max_updates > 0:
-        all_updates = all_updates[:max_updates]
-    print(f"[History] Found {len(all_updates)} updates; fetching diffs...", file=sys.stderr)
+async def history_pages(page, project_id):
+    prefix = history_prefix(page, project_id)
+    cursor = None
+    seen = set()
+    while True:
+        suffix = "" if cursor is None else f"&before={cursor}"
+        body = await history_json(page, f"{prefix}/updates?min_count=50{suffix}", "updates")
+        updates = body["updates"]
+        if updates:
+            yield updates
+        cursor = body.get("nextBeforeTimestamp")
+        if not cursor:
+            return
+        if not str(cursor).isdigit() or str(cursor) in seen:
+            raise HistoryError("历史分页标记无效或重复，未确认完整同步")
+        seen.add(str(cursor))
+
+
+async def history_from_page(page, project_id, existing_done, max_updates=120, max_diffs=60):
+    """Standalone CLI limits are independent of managed dashboard sync."""
+    updates = []
+    async for batch in history_pages(page, project_id):
+        updates.extend(batch)
+        if max_updates and len(updates) >= max_updates:
+            updates = updates[:max_updates]
+            break
+    return await history_commits(page, project_id, updates, existing_done, max_diffs)
+
+
+async def history_commits(page, project_id, all_updates, existing_done, max_diffs=0):
+    api_prefix = history_prefix(page, project_id)
     commits: list[dict[str, Any]] = []
     diff_calls = 0
     skipped_cached = 0
@@ -406,17 +447,9 @@ async def history_from_page(page, project_id, existing_done, max_updates=120, ma
                 if diff_calls % 25 == 0:
                     print(f"[History] Progress: {idx}/{len(all_updates)} updates, {diff_calls} diffs...", file=sys.stderr)
                     await asyncio.sleep(0.25)
-                dres = await page.evaluate(
-                    """async ({prefix, pn, fv, tv}) => {
-                        const url = `${prefix}/diff?pathname=${encodeURIComponent(pn)}&from=${fv}&to=${tv}`;
-                        const r = await fetch(url);
-                        if (!r.ok) return null;
-                        return await r.json();
-                    }""",
-                    {"prefix": api_prefix, "pn": pn, "fv": from_v, "tv": to_v},
-                )
-                if isinstance(dres, dict) and isinstance(dres.get("diff"), list):
-                    la, ld, ca, cd = _count_diff_stats(dres["diff"])
+                query = urlencode({"pathname": pn, "from": from_v, "to": to_v})
+                dres = await history_json(page, f"{api_prefix}/diff?{query}", "diff")
+                la, ld, ca, cd = _count_diff_stats(dres["diff"])
             total_la += la
             total_ld += ld
             total_ca += ca
@@ -458,6 +491,9 @@ def save_contributions(
     commits: list[dict[str, Any]],
     blame_rows: list[dict[str, Any]],
     note: str,
+    *,
+    checkpoint: bool = False,
+    completed: tuple[str, int] | None = None,
 ) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=15.0)
@@ -503,12 +539,21 @@ def save_contributions(
                 """,
                 blame_rows,
             )
+        if checkpoint:
+            conn.executemany("INSERT OR IGNORE INTO history_done VALUES (?, ?)",
+                             [(project_id, c["commit_id"]) for c in commits])
+            conn.commit()
+            return
+        count = len(commits)
+        if completed is not None:
+            head, count = completed
+            conn.execute("INSERT OR REPLACE INTO history_heads VALUES (?, ?)", (project_id, head))
         conn.execute(
             """
             INSERT INTO contrib_runs (synced_at, source, project_id, repo_ref, commits_synced, note)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (utc_now(), source, project_id, repo_ref, len(commits), note),
+            (utc_now(), source, project_id, repo_ref, count, note),
         )
         conn.commit()
     finally:
