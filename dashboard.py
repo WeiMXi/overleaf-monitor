@@ -441,8 +441,66 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 )
             return db_path, collector, scheduler
 
+        def _parse_shared_key(self, key: str) -> tuple[str, str] | None:
+            m = re.fullmatch(r"shared:([a-f0-9]{24}):(main|[a-f0-9]{24})", key)
+            return (m[1], m[2]) if m else None
+
+        def _shared_project_cards(self, user: dict[str, Any], range_key: str) -> list[dict[str, Any]]:
+            if not auth or not workspaces or not user:
+                return []
+            cards: list[dict[str, Any]] = []
+            for item in auth.users.list_shared_with_user(user["sub"]):
+                owid = item["owner_workspace_id"]
+                okey = item["project_key"]
+                sid = f"shared:{owid}:{okey}"
+                owner_name = item["owner_display_name"] or item["owner_username"]
+                ocol = workspaces.collector_for(owid)
+                if ocol is not None:
+                    if okey not in ocol.items:
+                        continue
+                    c = ocol.items[okey]
+                    pub = c.public()
+                    card = dict(
+                        id=sid,
+                        name=c.name or c.detected_name,
+                        alias=c.name,
+                        shared=True,
+                        owner_name=owner_name,
+                        owner_username=item["owner_username"],
+                        **pub,
+                    )
+                    target_db = c.db
+                else:
+                    if okey != "main":
+                        continue
+                    target_db = workspaces.user_db_path(owid)
+                    card = dict(
+                        id=sid,
+                        name=f"{owner_name} 的项目",
+                        alias="",
+                        url="",
+                        configured=target_db.exists(),
+                        status="共享只读",
+                        history="",
+                        paused=False,
+                        syncing=False,
+                        sync={"next_at": None, "log": []},
+                        shared=True,
+                        owner_name=owner_name,
+                        owner_username=item["owner_username"],
+                    )
+                try:
+                    if target_db.exists():
+                        card.update(project_counts(target_db, range_key))
+                    else:
+                        card.update(online=0, activity=0)
+                except sqlite3.Error:
+                    card.update(online=None, activity=None)
+                cards.append(card)
+            return cards
+
         def do_POST(self):
-            if self.path not in ("/api/setup", "/api/notifications", "/api/admin/users"):
+            if self.path not in ("/api/setup", "/api/notifications", "/api/admin/users", "/api/shares"):
                 return self.send_error(404)
             if not self._valid_post_origin() or self.headers.get_content_type() != "application/json":
                 return self.send_error(403)
@@ -451,6 +509,8 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 return
             req_db, req_collector, req_scheduler = self._resolve_context(user)
 
+            if self.path == "/api/shares" and (not auth or not user):
+                return self.send_error(404)
             if self.path == "/api/setup" and not req_collector:
                 return self.send_error(404)
             if self.path == "/api/notifications" and not req_scheduler:
@@ -472,6 +532,62 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 return self.send_error(400)
             if not isinstance(data, dict):
                 return self.send_error(400)
+
+            if self.path == "/api/shares":
+                proj_key = str(data.get("project") or "main")
+                if self._parse_shared_key(proj_key):
+                    return self._send_bytes(
+                        json.dumps({"message": "不能二次共享他人分享给你的项目"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
+                if req_collector is not None and proj_key not in req_collector.items:
+                    return self._send_bytes(
+                        json.dumps({"message": "项目不存在"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.NOT_FOUND,
+                    )
+                if req_collector is None and proj_key != "main":
+                    return self._send_bytes(
+                        json.dumps({"message": "项目不存在"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.NOT_FOUND,
+                    )
+                action = data.get("action")
+                if action == "add":
+                    target = str(data.get("target") or "").strip()
+                    viewer, err = auth.users.share_project(user["sub"], proj_key, target)
+                    if err:
+                        return self._send_bytes(
+                            json.dumps({"message": err}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                            HTTPStatus.BAD_REQUEST,
+                        )
+                    viewers = auth.users.list_project_viewers(user["sub"], proj_key)
+                    return self._send_bytes(
+                        json.dumps(
+                            {
+                                "message": f"已将项目共享给 {viewer['display_name']} ({viewer['username']})",
+                                "viewers": viewers,
+                            },
+                            ensure_ascii=False,
+                        ).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                    )
+                if action == "remove":
+                    viewer_sub = str(data.get("viewer_sub") or "").strip()
+                    ok, msg = auth.users.unshare_project(user["sub"], proj_key, viewer_sub)
+                    viewers = auth.users.list_project_viewers(user["sub"], proj_key)
+                    return self._send_bytes(
+                        json.dumps({"message": msg, "viewers": viewers}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                    )
+                return self._send_bytes(
+                    json.dumps({"message": "未知操作"}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    HTTPStatus.BAD_REQUEST,
+                )
 
             if self.path == "/api/admin/users":
                 action = data.get("action")
@@ -555,6 +671,14 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                         "application/json; charset=utf-8",
                         HTTPStatus.BAD_REQUEST,
                     )
+
+            # Block setup mutations on shared read-only projects
+            if str(data.get("project", "")).startswith("shared:"):
+                return self._send_bytes(
+                    json.dumps({"message": "共享项目为只读，无法修改配置或登录态"}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    HTTPStatus.FORBIDDEN,
+                )
 
             # Quota check for multi-user mode when adding a new project
             if auth and user and data.get("action") == "start" and data.get("project") == "new":
@@ -651,6 +775,23 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
 
             req_db, req_collector, req_scheduler = self._resolve_context(user)
             key = qs.get("project", ["main"])[0]
+            shared_ref = self._parse_shared_key(key) if auth and user else None
+
+            if auth and user and parsed.path == "/api/shares":
+                if shared_ref:
+                    return self._send_bytes(
+                        json.dumps({"message": "共享项目不支持管理共享列表"}, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
+                if req_collector is not None and key not in req_collector.items:
+                    return self._send_bytes(b'{"error":"Unknown project"}', "application/json", 404)
+                viewers = auth.users.list_project_viewers(user["sub"], key)
+                return self._send_bytes(
+                    json.dumps({"project": key, "viewers": viewers}, ensure_ascii=False).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+
             if req_collector and parsed.path.startswith("/novnc/"):
                 from login_bridge import serve_script
                 return serve_script(self, parsed.path)
@@ -665,10 +806,18 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                     "application/json; charset=utf-8",
                 )
             if req_collector and parsed.path == "/setup":
+                if shared_ref:
+                    return self._send_bytes(b"Forbidden: shared project is read-only", "text/plain", HTTPStatus.FORBIDDEN)
                 return self._send_bytes(html_path.with_name("setup.html").read_bytes(), "text/html; charset=utf-8")
-            if req_collector and key not in req_collector.items:
+            if req_collector and not shared_ref and key not in req_collector.items:
                 return self._send_bytes(b'{"error":"Unknown project"}', "application/json", 404)
             if req_collector and parsed.path == "/api/setup":
+                if shared_ref:
+                    return self._send_bytes(
+                        json.dumps({"error": "共享项目为只读"}).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        HTTPStatus.FORBIDDEN,
+                    )
                 return self._send_bytes(json.dumps(req_collector.public(key)).encode(), "application/json")
             if parsed.path in ("/", "/index.html", "/dashboard.html"):
                 if not html_path.exists():
@@ -690,27 +839,82 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 except ValueError:
                     limit = 150
                 try:
+                    share_meta = None
+                    if shared_ref:
+                        owid, okey = shared_ref
+                        share_meta = auth.users.resolve_shared_access(user["sub"], owid, okey)
+                        if not share_meta:
+                            return self._send_bytes(
+                                json.dumps({"error": "无权查看该共享项目"}, ensure_ascii=False).encode("utf-8"),
+                                "application/json; charset=utf-8",
+                                HTTPStatus.FORBIDDEN,
+                            )
+                        ocol = workspaces.collector_for(owid)
+                        if ocol is not None:
+                            if okey not in ocol.items:
+                                return self._send_bytes(b'{"error":"Shared project not found"}', "application/json", 404)
+                            target_db = ocol.items[okey].db
+                        else:
+                            if okey != "main":
+                                return self._send_bytes(b'{"error":"Shared project not found"}', "application/json", 404)
+                            target_db = workspaces.user_db_path(owid)
+                    else:
+                        target_db = req_collector.items[key].db if req_collector else req_db
+
                     payload = query_dashboard_data(
-                        req_collector.items[key].db if req_collector else req_db,
+                        target_db,
                         range_key=range_key,
                         member_filter=member,
                         kind_filter=kind,
                         search_query=search,
                         limit=limit,
                     )
+                    shared_cards = self._shared_project_cards(user, range_key) if (auth and user) else []
                     if req_collector:
-                        overview = req_collector.public(key)
-                        for item in overview["projects"]:
-                            if item["id"] == key and not member:
+                        own_overview = req_collector.public("main" if shared_ref else key)
+                        own_projects = []
+                        for item in own_overview["projects"]:
+                            item["shared"] = False
+                            if not shared_ref and item["id"] == key and not member:
                                 kpis = payload["kpis"]
                                 item.update(online=kpis["online_members"],
                                             activity=kpis["presence_events"] + kpis["cursor_events"])
-                                continue
-                            try:
-                                item.update(project_counts(req_collector.items[item["id"]].db, range_key))
-                            except sqlite3.Error:
-                                item.update(activity=None, online=None)
+                            else:
+                                try:
+                                    item.update(project_counts(req_collector.items[item["id"]].db, range_key))
+                                except sqlite3.Error:
+                                    item.update(activity=None, online=None)
+                            own_projects.append(item)
+
+                        if shared_ref and share_meta:
+                            cur_card = next((c for c in shared_cards if c["id"] == key), None)
+                            if cur_card:
+                                overview = dict(**cur_card, is_shared=True, projects=own_projects + shared_cards)
+                            else:
+                                overview = dict(
+                                    id=key,
+                                    name="共享项目",
+                                    url="",
+                                    configured=True,
+                                    status="共享只读",
+                                    history="",
+                                    paused=False,
+                                    syncing=False,
+                                    sync={"next_at": None, "log": []},
+                                    is_shared=True,
+                                    owner_name=share_meta["owner_display_name"],
+                                    projects=own_projects + shared_cards,
+                                )
+                        else:
+                            overview = dict(**own_overview, is_shared=False)
+                            overview["projects"] = own_projects + shared_cards
                         payload["overview"] = overview
+                    elif auth and user:
+                        payload["share_info"] = {
+                            "is_shared": bool(shared_ref),
+                            "owner_name": share_meta["owner_display_name"] if share_meta else None,
+                            "shared_projects": shared_cards,
+                        }
                     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                     self._send_bytes(data, "application/json; charset=utf-8")
                 except Exception as exc:

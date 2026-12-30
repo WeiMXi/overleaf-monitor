@@ -6,9 +6,7 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-[下载 Linux AMD64 离线包](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [镜像和 SHA256SUMS](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [手动构建](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
-
-每次推送或手动运行都会构建和测试镜像。默认分支更新 `latest`，其他分支和标签各自更新预发布版。解压离线包后，在 `overleaf-monitor` 目录执行 `./start.sh`。
+[下载 Linux AMD64 离线包](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [镜像与校验和](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [构建状态](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
 
 > *“他们以余火为誓，终日守望于 Overleaf 的深渊之前——只为确认导师究竟有没有点开那篇 `main.tex`。”*
 
@@ -42,7 +40,7 @@
 - **实时深渊守望者（`overleaf_presence_monitor.py`）**
   - 原生解码 Overleaf 线上实际使用的 **Socket.IO v0.9**（`/socket.io/1/websocket/...`），同时兼容 Socket.IO v2–v4 与 HTTP 长轮询。
   - 精准捕获 `clientTracking.getConnectedUsers`、`clientTracking.clientUpdated`、`clientTracking.clientDisconnected`，自动追踪多标签页会话，并将内部 `doc_id` 翻译为真实 `.tex` / `.bib` 文件路径与行列号。
-  - 自动剔除监控器自身会话（再也不会“自己监视自己，以为有人上线白高兴一场”），断线重连自动对齐陈旧会话，过滤孤儿断线事件。
+  - 自动剔除监控器自身会话（再也不会“自己监视自己，以为有人上线白高兴一场”），断线重连自动对齐陈旧会话，忽略无法关联成员的无效断线信号。
   - 默认写入 **SQLite（WAL 并发读写模式）**，支持可选 JSONL 与 `--anonymize` 脱敏模式。
 - **法兰不死队贡献清算官（`git_contributions.py`）**
   - **Git 模式**：自动 `git clone` / `git fetch` 拉取 Overleaf Git Bridge（`https://git.overleaf.com/<project_id>`）或任意 GitHub/GitLab/本地镜像仓库，解析全量 `git log --numstat`，并对当前文本文件跑 `git blame` 统计**最终留存行数（Surviving Lines）**。
@@ -59,7 +57,7 @@
   - 可在看板右上角点击 **「定时汇报」**（`/notifications`）可视化配置、一键测试、预览内容或立即发送，也可配合系统 `crontab` 独立命令行调用。
 - **可选 Keycloak 统一登录 & 多用户隔离（`auth.py` + `users.html`）**
   - 默认关闭，零侵入；设置 `KEYCLOAK_ENABLED=1` 即可开启标准 **OIDC Authorization Code + PKCE (S256)** 登录与 `HttpOnly` 签名会话，适合课题组/实验室多人共用一台服务器。
-  - **严格按用户隔离**：每位登录用户的 Overleaf 项目、SQLite 数据库、Cookie 会话和定时汇报配置全部独立存放在 `data/users/<用户哈希>/`，互不可见。
+  - **严格按用户隔离 + 按需项目共享**：每位登录用户的 Overleaf 项目、SQLite 数据库、Cookie 会话和定时汇报配置全部独立存放在 `data/users/<用户哈希>/`；项目所有者可点击看板里的 **「共享项目」**，按用户名或邮箱授权其他已登录用户**只读查看**指定项目（不共享 Overleaf 登录凭证，随时可撤销）。
   - 首位登录者（或拥有 `KEYCLOAK_ADMIN_ROLE` / 在 `KEYCLOAK_ADMIN_USERS` 名单中的用户）自动成为管理员，可在 `/admin/users` 页面管理用户角色、项目数量配额或一键启用/禁用账号。
 - **零依赖暗色遥测看板（`dashboard.py` + `dashboard.html`）**
   - 纯 Python 标准库后端 + 无任何外部 CDN 的前端页面，断网也能丝滑打开。

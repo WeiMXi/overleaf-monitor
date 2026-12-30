@@ -450,6 +450,33 @@
     #projects strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-bottom:7px}
     #projects span {font-size:12px;color:var(--muted)}
     #projects [aria-current] strong {color:var(--accent)}
+    dialog#share-dialog {
+      width: min(520px, 94vw);
+      background: #101c2c;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 20px 22px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    dialog#share-dialog::backdrop { background: rgba(3, 11, 22, 0.78); }
+    .share-form { display: flex; gap: 8px; margin: 12px 0; }
+    .share-form input {
+      flex: 1;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 8px 11px;
+      font-size: 13px;
+    }
+    .share-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 240px; overflow-y: auto; }
+    .share-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border);
+      font-size: 13px;
+    }
   </style>
 </head>
 <body>
@@ -492,7 +519,9 @@
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <strong id="monitor-status"></strong>
         <span class="pill" id="sync-state"></span>
-        <a href="/setup" class="btn active" style="margin-left:auto" id="setup-link">配置监控</a>
+        <span class="pill indigo" id="shared-readonly-pill" hidden></span>
+        <button type="button" class="btn" id="share-btn" style="margin-left:auto" hidden>共享项目</button>
+        <a href="/setup" class="btn active" id="setup-link">配置监控</a>
       </div>
     </section>
     <section class="kpi-grid" id="kpi-grid"></section>
@@ -602,6 +631,23 @@
   </div>
 
   <div class="tooltip" id="tooltip"></div>
+
+  <dialog id="share-dialog" aria-label="共享项目">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px">
+      <strong style="font-size:16px">共享当前项目（只读查看）</strong>
+      <button type="button" class="btn" id="share-close">关闭</button>
+    </div>
+    <div style="font-size:12.5px;color:var(--muted)">
+      输入已登录过本系统的其他用户的<strong>用户名或邮箱</strong>，对方即可在自己的看板中只读查看本项目数据（不会共享你的 Overleaf 登录凭证）。
+    </div>
+    <form class="share-form" id="share-form" autocomplete="off">
+      <input id="share-target" placeholder="用户名或邮箱（例如 bob 或 bob@univ.edu）" required />
+      <button type="submit" class="btn active">添加共享</button>
+    </form>
+    <div id="share-msg" style="font-size:12.5px;min-height:18px;color:var(--green)"></div>
+    <div style="font-size:12.5px;color:var(--muted);margin-top:10px">当前已共享给：</div>
+    <div class="share-list" id="share-list"></div>
+  </dialog>
 
   <script>
     const projectKey = new URLSearchParams(location.search).get('project') || 'main';
@@ -1234,7 +1280,7 @@
     }
     historyButton.addEventListener('click', () => refreshProject(true));
     async function refreshProject(manual) {
-      if (!document.body.hasAttribute('data-managed') || window.__STATIC_DASHBOARD_DATA__) {
+      if (!document.body.hasAttribute('data-managed') || window.__STATIC_DASHBOARD_DATA__ || projectKey.startsWith('shared:')) {
         return fetchData();
       }
       const button = document.getElementById('refresh-btn');
@@ -1277,57 +1323,139 @@
     autoBtn.addEventListener('click', () => {
       if (window.__STATIC_DASHBOARD_DATA__) return;
       state.autoRefresh = !state.autoRefresh;
-      if (window.__STATIC_DASHBOARD_DATA__) {
-      const nb = document.getElementById('notif-btn');
-      if (nb) nb.hidden = true;
-    } else {
-      fetch('/api/me', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(me => {
-        if (!me || !me.auth_enabled || !me.user) return;
-        const badge = document.getElementById('user-badge');
-        const logout = document.getElementById('logout-btn');
-        const usersBtn = document.getElementById('users-btn');
-        if (badge) {
-          badge.textContent = (me.user.display_name || me.user.username) + (me.user.role === 'admin' ? ' · Admin' : '');
-          badge.hidden = false;
-        }
-        if (logout) logout.hidden = false;
-        if (usersBtn && me.user.role === 'admin') usersBtn.hidden = false;
-      }).catch(() => {});
+      syncAutoTimer();
+    });
+
+    let authEnabled = false;
+    const shareDialog = document.getElementById('share-dialog');
+    const shareList = document.getElementById('share-list');
+    const shareMsg = document.getElementById('share-msg');
+
+    function renderShareViewers(viewers) {
+      if (!viewers || !viewers.length) {
+        shareList.innerHTML = '<div style="font-size:12.5px;color:var(--dim);padding:10px 2px">暂未共享给其他用户</div>';
+        return;
+      }
+      shareList.innerHTML = viewers.map(v => `
+        <div class="share-item">
+          <div>
+            <strong>${esc(v.display_name || v.username)}</strong>
+            <span class="mono" style="color:var(--dim);font-size:11.5px;margin-left:6px">${esc(v.email || v.username)}</span>
+          </div>
+          <button type="button" class="btn" data-unshare="${esc(v.sub)}" style="color:var(--rose)">撤销</button>
+        </div>
+      `).join('');
+      shareList.querySelectorAll('[data-unshare]').forEach(btn => {
+        btn.onclick = async () => {
+          shareMsg.style.color = 'var(--muted)';
+          shareMsg.textContent = '正在撤销…';
+          const res = await fetch('/api/shares', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'remove', project: projectKey, viewer_sub: btn.dataset.unshare}),
+          });
+          const d = await res.json();
+          shareMsg.style.color = res.ok ? 'var(--green)' : 'var(--rose)';
+          shareMsg.textContent = d.message || '';
+          if (d.viewers) renderShareViewers(d.viewers);
+        };
+      });
     }
-    syncAutoTimer();
+
+    async function openShareDialog() {
+      shareMsg.textContent = '';
+      shareList.innerHTML = '<div style="font-size:12.5px;color:var(--dim)">加载中…</div>';
+      shareDialog.showModal();
+      try {
+        const res = await fetch('/api/shares?project=' + encodeURIComponent(projectKey), {cache: 'no-store'});
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.message || d.error || '加载失败');
+        renderShareViewers(d.viewers || []);
+      } catch (err) {
+        shareMsg.style.color = 'var(--rose)';
+        shareMsg.textContent = err.message;
+      }
+    }
+
+    document.getElementById('share-btn').addEventListener('click', openShareDialog);
+    document.getElementById('share-close').addEventListener('click', () => shareDialog.close());
+    document.getElementById('share-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const input = document.getElementById('share-target');
+      const target = input.value.trim();
+      if (!target) return;
+      shareMsg.style.color = 'var(--muted)';
+      shareMsg.textContent = '正在添加共享…';
+      try {
+        const res = await fetch('/api/shares', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action: 'add', project: projectKey, target}),
+        });
+        const d = await res.json();
+        shareMsg.style.color = res.ok ? 'var(--green)' : 'var(--rose)';
+        shareMsg.textContent = d.message || '';
+        if (res.ok) {
+          input.value = '';
+          renderShareViewers(d.viewers || []);
+        }
+      } catch (err) {
+        shareMsg.style.color = 'var(--rose)';
+        shareMsg.textContent = '请求失败：' + err.message;
+      }
     });
 
     function renderProjects(info) {
       const title = p => p.name || (p.url ? '项目 · ' + p.url.slice(-8) : '首个项目');
+      const isShared = !!info.is_shared;
       document.getElementById('collector').hidden = false;
+      const ownCount = info.projects.filter(p => !p.shared && p.url).length;
+      const sharedCount = info.projects.filter(p => p.shared).length;
       document.getElementById('project-count').textContent =
-        '项目总览 · ' + info.projects.filter(p => p.url).length + ' 个项目';
-      document.getElementById('add-project').hidden = !info.url;
+        `项目总览 · ${ownCount} 个自有项目` + (sharedCount ? ` · ${sharedCount} 个共享项目` : '');
+      document.getElementById('add-project').hidden = !info.projects.some(p => !p.shared && p.url);
       document.getElementById('projects').innerHTML = info.projects.map(p => `
-        <a href="/?project=${p.id}&range=${state.range}" ${p.id === info.id ? 'aria-current="page"' : ''}
-           title="${esc(p.url)}">
-          <strong>${esc(title(p))}</strong>
+        <a href="/?project=${encodeURIComponent(p.id)}&range=${state.range}" ${p.id === info.id ? 'aria-current="page"' : ''}
+           title="${esc(p.url || '')}">
+          <strong>${esc(title(p))}${p.shared ? ` <span class="pill indigo" style="font-size:10px;padding:1px 6px;margin-left:4px">来自 ${esc(p.owner_name || p.owner_username || '他人')}</span>` : ''}</strong>
           <span>${esc(p.status)} · ${p.configured ? (p.online ?? '—') : '—'} 人在线 · ${p.activity ?? '—'} 次活动</span>
         </a>`).join('');
       document.getElementById('monitor-status').textContent = title(info) + ' · ' + info.status;
-      document.getElementById('sync-state').textContent = '历史记录 · ' + info.history;
-      document.getElementById('history-panel').hidden = false;
-      historyButton.disabled = !info.configured || info.paused || info.syncing;
+      document.getElementById('sync-state').textContent = '历史记录 · ' + (info.history || '—');
+      document.getElementById('history-panel').hidden = isShared;
+      historyButton.disabled = isShared || !info.configured || info.paused || info.syncing;
       historyButton.textContent = info.syncing ? '同步中…' : '立即同步历史';
-      const status = document.getElementById('history-status');
-      status.textContent = !info.configured ? '项目未连接' : info.paused ? info.status : info.history;
-      status.style.color = info.paused || info.history.startsWith('同步失败') ? 'var(--amber)' : 'var(--text)';
-      const {next_at, log} = info.sync;
-      document.getElementById('history-next').textContent = next_at
-        ? '下次同步 ' + fmtTime(next_at * 1000) : '下次同步 · ' + (info.syncing ? '本轮完成后安排' : '待连接');
-      document.getElementById('history-log').innerHTML = log.map(row =>
-        `<div><span class="mono" style="color:var(--muted)">${esc(fmtTime(row.at))}</span> · ${esc(row.message)}</div>`
-      ).join('') || '暂无同步日志';
+      if (!isShared && info.sync) {
+        const status = document.getElementById('history-status');
+        status.textContent = !info.configured ? '项目未连接' : info.paused ? info.status : info.history;
+        status.style.color = info.paused || info.history.startsWith('同步失败') ? 'var(--amber)' : 'var(--text)';
+        const {next_at, log} = info.sync;
+        document.getElementById('history-next').textContent = next_at
+          ? '下次同步 ' + fmtTime(next_at * 1000) : '下次同步 · ' + (info.syncing ? '本轮完成后安排' : '待连接');
+        document.getElementById('history-log').innerHTML = log.map(row =>
+          `<div><span class="mono" style="color:var(--muted)">${esc(fmtTime(row.at))}</span> · ${esc(row.message)}</div>`
+        ).join('') || '暂无同步日志';
+      }
       clearTimeout(syncCheck);
-      if (info.syncing && !state.autoRefresh) syncCheck = setTimeout(fetchData, 3000);
+      if (!isShared && info.syncing && !state.autoRefresh) syncCheck = setTimeout(fetchData, 3000);
+      const readonlyPill = document.getElementById('shared-readonly-pill');
+      const shareBtn = document.getElementById('share-btn');
       const link = document.getElementById('setup-link');
-      link.href = '/setup?project=' + info.id;
-      link.textContent = info.configured ? '管理登录' : '开始配置';
+      if (isShared) {
+        readonlyPill.textContent = '只读共享 · 来自 ' + (info.owner_name || '他人');
+        readonlyPill.hidden = false;
+        readonlyPill.style.marginLeft = 'auto';
+        shareBtn.hidden = true;
+        link.hidden = true;
+      } else {
+        readonlyPill.hidden = true;
+        readonlyPill.style.marginLeft = '';
+        shareBtn.hidden = !authEnabled;
+        link.hidden = false;
+        link.style.marginLeft = authEnabled ? '' : 'auto';
+        link.href = '/setup?project=' + encodeURIComponent(info.id);
+        link.textContent = info.configured ? '管理登录' : '开始配置';
+      }
     }
     const rangeParam = new URLSearchParams(location.search).get('range');
     const rangeButton = [...document.querySelectorAll('#range-switcher button')].find(b => b.dataset.range === rangeParam);
@@ -1342,6 +1470,7 @@
     } else {
       fetch('/api/me', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(me => {
         if (!me || !me.auth_enabled || !me.user) return;
+        authEnabled = true;
         const badge = document.getElementById('user-badge');
         const logout = document.getElementById('logout-btn');
         const usersBtn = document.getElementById('users-btn');
@@ -1351,6 +1480,7 @@
         }
         if (logout) logout.hidden = false;
         if (usersBtn && me.user.role === 'admin') usersBtn.hidden = false;
+        if (state.data?.overview) renderProjects(state.data.overview);
       }).catch(() => {});
     }
     syncAutoTimer();

@@ -6,9 +6,7 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-[Linux AMD64 offline bundle](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [Image and SHA256SUMS](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [Run workflow](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
-
-Pushes and manual runs build and test the image. The default branch updates `latest`. Each other ref updates its own prerelease. Extract the bundle and run `./start.sh` in `overleaf-monitor`.
+[Linux AMD64 offline bundle](https://github.com/WeiMXi/overleaf-monitor/releases/latest/download/overleaf-monitor-offline-amd64.tar) · [Releases & SHA256SUMS](https://github.com/WeiMXi/overleaf-monitor/releases/latest) · [CI Build](https://github.com/WeiMXi/overleaf-monitor/actions/workflows/docker-release.yml)
 
 A lightweight, passive **Overleaf collaboration telemetry & contribution analytics** toolkit. It observes authenticated Overleaf project pages via Playwright, logs real-time collaborator presence and cursor activity into SQLite (WAL mode), quantifies author contributions from Git or Overleaf's revision history, and serves a zero-dependency interactive HTML dashboard — runnable either via **one-click Docker Compose** (with built-in web sign-in and multi-project monitoring) or directly with local Python.
 
@@ -29,7 +27,7 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
 - **Real-Time Presence & Cursor Monitor (`overleaf_presence_monitor.py`)**
   - Passively decodes Overleaf's Socket.IO v0.9 (`/socket.io/1/websocket/...`), Socket.IO v2–v4, and HTTP polling traffic.
   - Tracks collaborator online/offline status (`clientTracking.getConnectedUsers`, `clientTracking.clientUpdated`, `clientTracking.clientDisconnected`), multi-tab session counts, and real-time cursor coordinates resolved to actual `.tex`/`.bib` file paths.
-  - Automatically excludes the monitor's own browser session (via `joinProjectResponse.publicId`), reconciles stale clients on reconnect, and filters orphan disconnect events.
+  - Automatically excludes the monitor's own browser session (via `joinProjectResponse.publicId`), reconciles stale clients on reconnect, and ignores unattributed disconnect events.
   - Resilient auto-reconnect with health checks, manual-login pause (`manual_intervention`), sliding-window frame deduplication, concurrent-read SQLite (`WAL` mode), optional JSONL output, and `--anonymize` mode.
 - **Git & Revision Contribution Analytics (`git_contributions.py`)**
   - **Git mode**: Clones/updates an Overleaf Git Bridge repo (`https://git.overleaf.com/<project_id>`) or any GitHub/GitLab/local Git mirror, parses full `git log --numstat`, and runs `git blame` on current text files to compute **surviving lines** per author.
@@ -48,7 +46,7 @@ A lightweight, passive **Overleaf collaboration telemetry & contribution analyti
   - Configure, test, preview, or trigger an immediate report from `/notifications` in the dashboard, or run `notifier.py --send-now` from cron.
 - **Optional Keycloak OIDC & Multi-User Management (`auth.py` + `users.html`)**
   - Disabled by default; enable via `KEYCLOAK_ENABLED=1` with standard OIDC Authorization Code Flow + PKCE (S256) and HMAC-signed `HttpOnly` session cookies (zero extra dependencies).
-  - Strict per-user workspace isolation under `data/users/<user-hash>/` (each user has their own Overleaf projects, SQLite databases, Overleaf sessions, and Telegram/SMTP schedules).
+  - Strict per-user workspace isolation under `data/users/<user-hash>/` (each user has their own Overleaf projects, SQLite databases, Overleaf sessions, and Telegram/SMTP schedules), with **optional read-only project sharing** so owners can grant other signed-in users view-only access to specific projects without sharing Overleaf credentials.
   - First signed-in user (or members with `KEYCLOAK_ADMIN_ROLE` / `KEYCLOAK_ADMIN_USERS`) becomes `admin`, unlocking the `/admin/users` console to manage roles, per-user project quotas, and account enable/disable status.
 - **Interactive Telemetry Dashboard (`dashboard.py` + `dashboard.html`)**
   - Zero third-party Python or frontend CDN dependencies — works completely offline.

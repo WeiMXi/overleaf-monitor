@@ -155,6 +155,14 @@ class UserStore:
                     last_login_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+                CREATE TABLE IF NOT EXISTS project_shares (
+                    owner_sub TEXT NOT NULL,
+                    project_key TEXT NOT NULL,
+                    viewer_sub TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (owner_sub, project_key, viewer_sub)
+                );
+                CREATE INDEX IF NOT EXISTS idx_shares_viewer ON project_shares(viewer_sub);
                 """
             )
             conn.commit()
@@ -272,10 +280,116 @@ class UserStore:
             return False, "不能删除当前登录的管理员账号"
         with self.lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM users WHERE sub = ?", (sub,))
+            conn.execute("DELETE FROM project_shares WHERE owner_sub = ? OR viewer_sub = ?", (sub, sub))
             conn.commit()
             if cur.rowcount == 0:
                 return False, "用户不存在"
         return True, "用户已删除（其历史数据目录保留在磁盘）"
+
+    def find_user(self, identifier: str) -> dict[str, Any] | None:
+        ident = identifier.strip()
+        if not ident:
+            return None
+        with self.lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM users
+                WHERE sub = ? OR LOWER(username) = LOWER(?) OR LOWER(COALESCE(email, '')) = LOWER(?)
+                LIMIT 1
+                """,
+                (ident, ident, ident),
+            ).fetchone()
+            return self._normalize_row(row) if row else None
+
+    def share_project(
+        self, owner_sub: str, project_key: str, target_identifier: str
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        viewer = self.find_user(target_identifier)
+        if not viewer:
+            return None, "未找到该用户（请确认对方已至少登录过一次本系统）"
+        if not viewer.get("enabled"):
+            return None, "目标用户账号已被禁用"
+        if viewer["sub"] == owner_sub:
+            return None, "不能将项目共享给自己"
+        now = utc_now()
+        with self.lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO project_shares (owner_sub, project_key, viewer_sub, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (owner_sub, project_key, viewer["sub"], now),
+            )
+            conn.commit()
+        return viewer, None
+
+    def unshare_project(self, owner_sub: str, project_key: str, viewer_sub: str) -> tuple[bool, str]:
+        with self.lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM project_shares WHERE owner_sub = ? AND project_key = ? AND viewer_sub = ?",
+                (owner_sub, project_key, viewer_sub),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return False, "未找到该共享记录"
+        return True, "已取消共享"
+
+    def list_project_viewers(self, owner_sub: str, project_key: str) -> list[dict[str, Any]]:
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.sub, u.username, u.display_name, u.email, u.enabled, s.created_at AS shared_at
+                FROM project_shares s
+                JOIN users u ON u.sub = s.viewer_sub
+                WHERE s.owner_sub = ? AND s.project_key = ?
+                ORDER BY s.created_at DESC
+                """,
+                (owner_sub, project_key),
+            ).fetchall()
+            return [
+                {
+                    "sub": r["sub"],
+                    "username": r["username"],
+                    "display_name": r["display_name"],
+                    "email": r["email"],
+                    "enabled": bool(r["enabled"]),
+                    "shared_at": r["shared_at"],
+                }
+                for r in rows
+            ]
+
+    def list_shared_with_user(self, viewer_sub: str) -> list[dict[str, Any]]:
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.owner_sub, s.project_key, s.created_at AS shared_at,
+                       u.username AS owner_username, u.display_name AS owner_display_name
+                FROM project_shares s
+                JOIN users u ON u.sub = s.owner_sub
+                WHERE s.viewer_sub = ? AND u.enabled = 1
+                ORDER BY s.created_at DESC
+                """,
+                (viewer_sub,),
+            ).fetchall()
+            return [
+                {
+                    "owner_sub": r["owner_sub"],
+                    "owner_workspace_id": safe_user_dir_id(r["owner_sub"]),
+                    "owner_username": r["owner_username"],
+                    "owner_display_name": r["owner_display_name"],
+                    "project_key": r["project_key"],
+                    "shared_at": r["shared_at"],
+                }
+                for r in rows
+            ]
+
+    def resolve_shared_access(
+        self, viewer_sub: str, owner_workspace_id: str, project_key: str
+    ) -> dict[str, Any] | None:
+        for item in self.list_shared_with_user(viewer_sub):
+            if item["owner_workspace_id"] == owner_workspace_id and item["project_key"] == project_key:
+                return item
+        return None
 
     @staticmethod
     def _normalize_row(row: sqlite3.Row) -> dict[str, Any]:

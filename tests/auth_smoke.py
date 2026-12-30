@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from auth import KeycloakAuth, KeycloakConfig, UserWorkspaces
 from dashboard import make_handler
+from overleaf_presence_monitor import SQLiteStore
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -174,6 +175,83 @@ def main() -> None:
             _, dash_alice = get_json("/api/dashboard", alice_cookie)
             _, dash_bob = get_json("/api/dashboard", bob_cookie)
             assert dash_alice["meta"]["db_path"] != dash_bob["meta"]["db_path"]
+
+            # Seed an event in Alice's DB and verify inter-user project sharing
+            alice_db = workspaces.user_db_path(me_alice["user"]["workspace_id"])
+            store = SQLiteStore(alice_db)
+            store.record({
+                "timestamp": "2026-12-30T02:00:00Z",
+                "project_url": "https://www.overleaf.com/project/0123456789abcdef01234567",
+                "source": "websocket", "kind": "presence", "event": "clienttracking.clientupdated",
+                "member_id": "m-alice", "member_name": "Alice", "client_id": "c-a", "online": True,
+            })
+            store.close()
+            shared_key = f"shared:{me_alice['user']['workspace_id']}:main"
+
+            # Before sharing: Bob gets 403 on Alice's shared key
+            try:
+                get_json(f"/api/dashboard?project={shared_key}", bob_cookie)
+                raise AssertionError("Expected 403 before sharing")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
+
+            # Alice shares project 'main' with Bob (by username)
+            share_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/shares",
+                data=json.dumps({"action": "add", "project": "main", "target": "bob"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": alice_cookie,
+                    "Origin": f"http://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(share_req, timeout=5) as r:
+                sres = json.loads(r.read().decode("utf-8"))
+                assert len(sres["viewers"]) == 1 and sres["viewers"][0]["username"] == "bob"
+
+            # Now Bob can view Alice's shared project read-only
+            _, shared_dash = get_json(f"/api/dashboard?project={shared_key}&range=all", bob_cookie)
+            assert shared_dash["share_info"]["is_shared"] is True
+            assert shared_dash["kpis"]["online_members"] == 1
+            assert any(m["display_name"] == "Alice" for m in shared_dash["members"])
+
+            # Bob cannot re-share Alice's shared project (403)
+            try:
+                reshare_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/shares",
+                    data=json.dumps({"action": "add", "project": shared_key, "target": "alice"}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cookie": bob_cookie,
+                        "Origin": f"http://127.0.0.1:{port}",
+                    },
+                    method="POST",
+                )
+                urllib.request.urlopen(reshare_req, timeout=5)
+                raise AssertionError("Expected 403 on re-sharing")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
+
+            # Alice revokes Bob's access -> Bob immediately gets 403 again
+            unshare_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/shares",
+                data=json.dumps({"action": "remove", "project": "main", "viewer_sub": "sub-bob-002"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": alice_cookie,
+                    "Origin": f"http://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(unshare_req, timeout=5) as r:
+                ures = json.loads(r.read().decode("utf-8"))
+                assert ures["viewers"] == []
+            try:
+                get_json(f"/api/dashboard?project={shared_key}", bob_cookie)
+                raise AssertionError("Expected 403 after unshare")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
 
             # Regular user (Bob) gets 403 on /api/admin/users
             try:
