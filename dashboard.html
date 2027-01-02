@@ -450,7 +450,7 @@
     #projects strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-bottom:7px}
     #projects span {font-size:12px;color:var(--muted)}
     #projects [aria-current] strong {color:var(--accent)}
-    dialog#share-dialog {
+    dialog#share-dialog, dialog#merge-dialog {
       width: min(520px, 94vw);
       background: #101c2c;
       color: var(--text);
@@ -459,7 +459,7 @@
       padding: 20px 22px;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
     }
-    dialog#share-dialog::backdrop { background: rgba(3, 11, 22, 0.78); }
+    dialog#share-dialog::backdrop, dialog#merge-dialog::backdrop { background: rgba(3, 11, 22, 0.78); }
     .share-form { display: flex; gap: 8px; margin: 12px 0; }
     .share-form input {
       flex: 1;
@@ -511,9 +511,11 @@
     </header>
 
     <section id="collector" class="card" style="margin-bottom:18px" hidden>
-      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <strong id="project-count">项目</strong>
-        <a class="btn active" href="/setup?project=new" id="add-project" style="margin-left:auto">＋ 添加项目</a>
+        <button type="button" class="btn" id="merge-btn" style="margin-left:auto" hidden>合并查看</button>
+        <a class="btn" href="/" id="exit-merge-btn" style="text-decoration:none;" hidden>退出合并</a>
+        <a class="btn active" href="/setup?project=new" id="add-project">＋ 添加项目</a>
       </div>
       <nav id="projects" aria-label="切换项目"></nav>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
@@ -632,6 +634,21 @@
 
   <div class="tooltip" id="tooltip"></div>
 
+  <dialog id="merge-dialog" aria-label="合并多个项目统计">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px">
+      <strong style="font-size:16px">合并多个项目的统计记录</strong>
+      <button type="button" class="btn" id="merge-close">关闭</button>
+    </div>
+    <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+      勾选要合并统计的项目（例如从官方 Overleaf 迁移到自托管实例的同一篇论文），系统会按成员邮箱/姓名自动归并所有活动、热力图与历史贡献。
+    </div>
+    <div class="share-list" id="merge-list"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button type="button" class="btn" id="merge-select-all">全选</button>
+      <button type="button" class="btn active" id="merge-apply">查看合并统计</button>
+    </div>
+  </dialog>
+
   <dialog id="share-dialog" aria-label="共享项目">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px">
       <strong style="font-size:16px">共享当前项目（只读查看）</strong>
@@ -739,7 +756,12 @@
         kind: state.kind,
         limit: '180',
       });
-      if (document.body.hasAttribute('data-managed')) params.set('project', projectKey);
+      const mergeParam = new URLSearchParams(location.search).get('merge') || '';
+      if (mergeParam) {
+        params.set('projects', mergeParam);
+      } else if (document.body.hasAttribute('data-managed')) {
+        params.set('project', projectKey);
+      }
       if (state.member) params.set('member', state.member);
       if (state.q.trim()) params.set('q', state.q.trim());
       try {
@@ -1280,7 +1302,8 @@
     }
     historyButton.addEventListener('click', () => refreshProject(true));
     async function refreshProject(manual) {
-      if (!document.body.hasAttribute('data-managed') || window.__STATIC_DASHBOARD_DATA__ || projectKey.startsWith('shared:')) {
+      const mergeParam = new URLSearchParams(location.search).get('merge') || '';
+      if (!document.body.hasAttribute('data-managed') || window.__STATIC_DASHBOARD_DATA__ || projectKey.startsWith('shared:') || mergeParam) {
         return fetchData();
       }
       const button = document.getElementById('refresh-btn');
@@ -1405,21 +1428,64 @@
       }
     });
 
+    const mergeDialog = document.getElementById('merge-dialog');
+    const mergeList = document.getElementById('merge-list');
+    document.getElementById('merge-close').addEventListener('click', () => mergeDialog.close());
+    document.getElementById('merge-btn').addEventListener('click', () => {
+      const info = state.data?.overview;
+      if (!info || !info.projects) return;
+      const curSelected = new Set(info.merged_ids || [info.id]);
+      const title = p => p.name || (p.url ? '项目 · ' + p.url.slice(-8) : '首个项目');
+      mergeList.innerHTML = info.projects.map(p => `
+        <label class="share-item" style="cursor:pointer">
+          <span style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" value="${esc(p.id)}" ${curSelected.has(p.id) ? 'checked' : ''} style="accent-color:#59e1be" />
+            <span>
+              <strong>${esc(title(p))}</strong>
+              ${p.shared ? `<span class="pill indigo" style="font-size:10px;padding:1px 6px;margin-left:4px">来自 ${esc(p.owner_name || '他人')}</span>` : ''}
+            </span>
+          </span>
+          <span class="mono" style="font-size:11px;color:var(--muted)">${p.activity ?? 0} 活动</span>
+        </label>
+      `).join('');
+      mergeDialog.showModal();
+    });
+    document.getElementById('merge-select-all').addEventListener('click', () => {
+      mergeList.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = true);
+    });
+    document.getElementById('merge-apply').addEventListener('click', () => {
+      const chosen = [...mergeList.querySelectorAll('input[type=checkbox]:checked')].map(cb => cb.value);
+      if (!chosen.length) return;
+      mergeDialog.close();
+      if (chosen.length === 1) {
+        location.href = '/?project=' + encodeURIComponent(chosen[0]) + '&range=' + encodeURIComponent(state.range);
+      } else {
+        location.href = '/?merge=' + encodeURIComponent(chosen.join(',')) + '&range=' + encodeURIComponent(state.range);
+      }
+    });
+
     function renderProjects(info) {
       const title = p => p.name || (p.url ? '项目 · ' + p.url.slice(-8) : '首个项目');
+      const isMerged = !!info.is_merged;
       const isShared = !!info.is_shared;
+      const mergedSet = new Set(info.merged_ids || []);
       document.getElementById('collector').hidden = false;
       const ownCount = info.projects.filter(p => !p.shared && p.url).length;
       const sharedCount = info.projects.filter(p => p.shared).length;
       document.getElementById('project-count').textContent =
         `项目总览 · ${ownCount} 个自有项目` + (sharedCount ? ` · ${sharedCount} 个共享项目` : '');
+      document.getElementById('merge-btn').hidden = info.projects.length < 2;
+      document.getElementById('exit-merge-btn').hidden = !isMerged;
       document.getElementById('add-project').hidden = !info.projects.some(p => !p.shared && p.url);
-      document.getElementById('projects').innerHTML = info.projects.map(p => `
-        <a href="/?project=${encodeURIComponent(p.id)}&range=${state.range}" ${p.id === info.id ? 'aria-current="page"' : ''}
+      document.getElementById('projects').innerHTML = info.projects.map(p => {
+        const active = isMerged ? mergedSet.has(p.id) : (p.id === info.id);
+        return `
+        <a href="/?project=${encodeURIComponent(p.id)}&range=${state.range}" ${active ? 'aria-current="page"' : ''}
            title="${esc(p.url || '')}">
           <strong>${esc(title(p))}${p.shared ? ` <span class="pill indigo" style="font-size:10px;padding:1px 6px;margin-left:4px">来自 ${esc(p.owner_name || p.owner_username || '他人')}</span>` : ''}</strong>
           <span>${esc(p.status)} · ${p.configured ? (p.online ?? '—') : '—'} 人在线 · ${p.activity ?? '—'} 次活动</span>
-        </a>`).join('');
+        </a>`;
+      }).join('');
       document.getElementById('monitor-status').textContent = title(info) + ' · ' + info.status;
       document.getElementById('sync-state').textContent = '历史记录 · ' + (info.history || '—');
       document.getElementById('history-panel').hidden = isShared;
@@ -1441,7 +1507,13 @@
       const readonlyPill = document.getElementById('shared-readonly-pill');
       const shareBtn = document.getElementById('share-btn');
       const link = document.getElementById('setup-link');
-      if (isShared) {
+      if (isMerged) {
+        readonlyPill.textContent = `合并视图 · ${mergedSet.size} 个项目`;
+        readonlyPill.hidden = false;
+        readonlyPill.style.marginLeft = 'auto';
+        shareBtn.hidden = true;
+        link.hidden = true;
+      } else if (isShared) {
         readonlyPill.textContent = '只读共享 · 来自 ' + (info.owner_name || '他人');
         readonlyPill.hidden = false;
         readonlyPill.style.marginLeft = 'auto';

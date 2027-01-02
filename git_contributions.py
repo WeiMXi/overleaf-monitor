@@ -416,8 +416,8 @@ async def history_commits(page, project_id, all_updates, existing_done, max_diff
             ts_utc = utc_now()
 
         users = meta.get("users") or []
-        if users and isinstance(users[0], dict):
-            u0 = users[0]
+        u0 = next((u for u in users if isinstance(u, dict)), None)
+        if u0 is not None:
             full_name = " ".join(
                 part.strip()
                 for part in (u0.get("first_name"), u0.get("last_name"))
@@ -425,9 +425,20 @@ async def history_commits(page, project_id, all_updates, existing_done, max_diff
             ) or u0.get("name")
             author_key, author_name, author_email = normalize_author(full_name, u0.get("email"))
         else:
-            author_key, author_name, author_email = normalize_author("Unknown", None)
+            raw_uid = next((str(u).strip() for u in users if isinstance(u, (str, int)) and str(u).strip()), None)
+            author_key, author_name, author_email = normalize_author(raw_uid or "Unknown", None)
 
         pathnames = [pn for pn in (upd.get("pathnames") or []) if isinstance(pn, str)]
+        if not pathnames:
+            for op in upd.get("project_ops") or []:
+                if not isinstance(op, dict):
+                    continue
+                for op_key in ("add", "remove", "rename"):
+                    sub = op.get(op_key)
+                    if isinstance(sub, dict):
+                        p = sub.get("pathname") or sub.get("newPathname")
+                        if isinstance(p, str) and p and p not in pathnames:
+                            pathnames.append(p)
         labels = [
             lb.get("comment") for lb in (upd.get("labels") or [])
             if isinstance(lb, dict) and lb.get("comment")
@@ -500,6 +511,23 @@ def save_contributions(
     try:
         init_contrib_schema(conn)
         for c in commits:
+            # If Overleaf coalesced an earlier revision (same fromV, larger toV), remove superseded rows.
+            cid = str(c.get("commit_id", ""))
+            m_coal = re.fullmatch(r"ol:([^:]+):(\d+)-(\d+)", cid)
+            if m_coal:
+                c_pid, c_from, c_to = m_coal[1], m_coal[2], int(m_coal[3])
+                prefix = f"ol:{c_pid}:{c_from}-"
+                existing_rows = conn.execute(
+                    "SELECT commit_id FROM contrib_commits WHERE project_id = ? AND commit_id LIKE ?",
+                    (c_pid, prefix + "%"),
+                ).fetchall()
+                for (old_cid,) in existing_rows:
+                    if old_cid == cid:
+                        continue
+                    old_m = re.fullmatch(r"ol:[^:]+:\d+-(\d+)", old_cid)
+                    if old_m and int(old_m[1]) < c_to:
+                        conn.execute("DELETE FROM contrib_commits WHERE commit_id = ?", (old_cid,))
+                        conn.execute("DELETE FROM history_done WHERE project_id = ? AND revision = ?", (c_pid, old_cid))
             conn.execute(
                 """
                 INSERT INTO contrib_commits (

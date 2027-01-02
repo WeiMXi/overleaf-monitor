@@ -49,6 +49,7 @@ KNOWN_COLLAB_EVENTS = (
     "clienttracking.clientdisconnected",
     "clienttracking.getconnectedusers",
     "getconnectedusers",
+    "otupdateapplied",
 )
 SOCKETIO_V09_RE = re.compile(
     r"^(?P<type>[0-8]):(?P<id>\d*\+?)?:(?P<endpoint>[^:]*)?(?::(?P<data>.*))?$",
@@ -614,6 +615,35 @@ def extract_events(
             project = args[0].get("project")
             if doc_paths is not None and isinstance(project, dict):
                 _collect_doc_paths(project.get("rootFolder"), "", doc_paths)
+            return events
+        if ev_name == "otupdateapplied" and args and isinstance(args[0], dict):
+            upd = args[0]
+            meta = upd.get("meta") if isinstance(upd.get("meta"), dict) else {}
+            client_raw = meta.get("source") or likely_client_id(meta) or likely_client_id(upd)
+            if isinstance(client_raw, (str, int)):
+                client_raw = str(client_raw).strip() or None
+            else:
+                client_raw = None
+            if self_client_ids is not None and client_raw and client_raw in self_client_ids:
+                return events
+            user_raw = likely_user_id(meta) or likely_user_id(upd)
+            if client_to_user is not None and client_raw and user_raw and user_raw != client_raw:
+                client_to_user[client_raw] = user_raw
+            elif client_to_user is not None and client_raw and (user_raw is None or user_raw == client_raw):
+                user_raw = client_to_user.get(client_raw) or user_raw
+            doc_id = upd.get("doc") or upd.get("doc_id") or upd.get("docId")
+            file_name = doc_paths.get(doc_id, doc_id) if (doc_paths is not None and isinstance(doc_id, str)) else (doc_id if isinstance(doc_id, str) else None)
+            if user_raw or client_raw:
+                ev_rec: dict[str, Any] = {
+                    "kind": "presence",
+                    "member_id": stable_id(user_raw, salt),
+                    "client_id": stable_id(client_raw, salt),
+                    "online": True,
+                    "event": "otupdateapplied",
+                }
+                if file_name:
+                    ev_rec["file"] = file_name
+                events.append(ev_rec)
             return events
         if ev_name == "clienttracking.clientdisconnected" and args:
             target = args[0]

@@ -349,6 +349,283 @@ def query_dashboard_data(
         conn.close()
 
 
+def _canonical_member_key(m: dict[str, Any]) -> str:
+    email = str(m.get("email") or "").strip().lower()
+    if email and "@" in email:
+        return "email:" + email
+    name = str(m.get("display_name") or "").strip().lower()
+    if name:
+        return "name:" + name
+    return "id:" + str(m.get("member_id") or "")
+
+
+def query_merged_dashboard_data(
+    named_dbs: list[tuple[str, Path]],
+    range_key: str = "24h",
+    member_filter: str | None = None,
+    kind_filter: str | None = None,
+    search_query: str | None = None,
+    limit: int = 150,
+) -> dict[str, Any]:
+    """Merge telemetry and contribution stats across multiple project SQLite databases."""
+    if not named_dbs:
+        return query_dashboard_data(Path("__nonexistent__.db"), range_key=range_key)
+    if len(named_dbs) == 1:
+        return query_dashboard_data(
+            named_dbs[0][1],
+            range_key=range_key,
+            member_filter=member_filter,
+            kind_filter=kind_filter,
+            search_query=search_query,
+            limit=limit,
+        )
+
+    # First pass: merge member directory across all selected DBs to map canonical key -> per-DB member_ids
+    per_db_full: list[tuple[str, Path, dict[str, Any]]] = []
+    merged_members: dict[str, dict[str, Any]] = {}
+    canonical_to_ids: dict[str, set[str]] = {}
+
+    for label, dbp in named_dbs:
+        d = query_dashboard_data(dbp, range_key=range_key, limit=limit)
+        per_db_full.append((label, dbp, d))
+        for m in d.get("members") or []:
+            ck = _canonical_member_key(m)
+            canonical_to_ids.setdefault(ck, set()).add(str(m.get("member_id") or ""))
+            cur = merged_members.get(ck)
+            if cur is None:
+                cur = dict(m)
+                cur["member_id"] = ck
+                merged_members[ck] = cur
+            else:
+                cur["event_count"] = int(cur.get("event_count") or 0) + int(m.get("event_count") or 0)
+                cur["cursor_count"] = int(cur.get("cursor_count") or 0) + int(m.get("cursor_count") or 0)
+                cur["active_minutes"] = int(cur.get("active_minutes") or 0) + int(m.get("active_minutes") or 0)
+                cur["active_clients"] = int(cur.get("active_clients") or 0) + int(m.get("active_clients") or 0)
+                cur["is_online"] = bool(cur.get("is_online") or m.get("is_online"))
+                if m.get("first_seen") and (not cur.get("first_seen") or m["first_seen"] < cur["first_seen"]):
+                    cur["first_seen"] = m["first_seen"]
+                if m.get("last_seen") and (not cur.get("last_seen") or m["last_seen"] > cur["last_seen"]):
+                    cur["last_seen"] = m["last_seen"]
+                    if m.get("last_file"):
+                        cur["last_file"] = m["last_file"]
+                        cur["last_line"] = m.get("last_line")
+                        cur["last_column"] = m.get("last_column")
+                if not cur.get("display_name") and m.get("display_name"):
+                    cur["display_name"] = m["display_name"]
+                if not cur.get("email") and m.get("email"):
+                    cur["email"] = m["email"]
+
+    # If filtering by canonical member key, re-query per DB for matching member_ids
+    filter_ids = canonical_to_ids.get(member_filter, set()) if member_filter else None
+
+    total_events_all = 0
+    first_ts: str | None = None
+    last_ts: str | None = None
+    presence_events = 0
+    cursor_events = 0
+    files_agg: dict[str, dict[str, Any]] = {}
+    timestamps: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+
+    # Contribution aggregation
+    author_agg: dict[str, dict[str, Any]] = {}
+    cfile_agg: dict[str, dict[str, Any]] = {}
+    cfile_owners: dict[str, dict[str, float]] = {}
+    recent_commits: list[dict[str, Any]] = []
+    total_commits_synced = 0
+    last_synced_at: str | None = None
+
+    for label, dbp, d_unfiltered in per_db_full:
+        meta = d_unfiltered.get("meta") or {}
+        total_events_all += int(meta.get("total_events") or 0)
+        if meta.get("first_event_ts") and (not first_ts or meta["first_event_ts"] < first_ts):
+            first_ts = meta["first_event_ts"]
+        if meta.get("last_event_ts") and (not last_ts or meta["last_event_ts"] > last_ts):
+            last_ts = meta["last_event_ts"]
+
+        # Select matching per-DB data (either unfiltered or filtered by member_id(s) in this DB)
+        sub_datasets: list[dict[str, Any]] = []
+        if filter_ids is not None:
+            db_member_ids = {str(m.get("member_id") or "") for m in (d_unfiltered.get("members") or [])}
+            matched = db_member_ids & filter_ids
+            for mid in matched:
+                sub_datasets.append(
+                    query_dashboard_data(
+                        dbp,
+                        range_key=range_key,
+                        member_filter=mid,
+                        kind_filter=kind_filter,
+                        search_query=search_query,
+                        limit=limit,
+                    )
+                )
+        elif kind_filter and kind_filter != "all" or search_query:
+            sub_datasets.append(
+                query_dashboard_data(
+                    dbp,
+                    range_key=range_key,
+                    kind_filter=kind_filter,
+                    search_query=search_query,
+                    limit=limit,
+                )
+            )
+        else:
+            sub_datasets.append(d_unfiltered)
+
+        for d in sub_datasets:
+            kpis = d.get("kpis") or {}
+            presence_events += int(kpis.get("presence_events") or 0)
+            cursor_events += int(kpis.get("cursor_events") or 0)
+            timestamps.extend(d.get("activity_timestamps") or [])
+            for f in d.get("files") or []:
+                fn = f["file"]
+                cur_f = files_agg.get(fn)
+                if cur_f is None:
+                    files_agg[fn] = dict(f)
+                else:
+                    cur_f["count"] = int(cur_f.get("count") or 0) + int(f.get("count") or 0)
+                    cur_f["unique_members"] = max(int(cur_f.get("unique_members") or 0), int(f.get("unique_members") or 0))
+                    if f.get("min_line") is not None:
+                        cur_f["min_line"] = f["min_line"] if cur_f.get("min_line") is None else min(cur_f["min_line"], f["min_line"])
+                    if f.get("max_line") is not None:
+                        cur_f["max_line"] = f["max_line"] if cur_f.get("max_line") is None else max(cur_f["max_line"], f["max_line"])
+                    if f.get("last_seen") and (not cur_f.get("last_seen") or f["last_seen"] > cur_f["last_seen"]):
+                        cur_f["last_seen"] = f["last_seen"]
+            for ev in d.get("events") or []:
+                ev_copy = dict(ev)
+                ev_copy["source"] = f"{label} · {ev.get('source', '')}"
+                events.append(ev_copy)
+
+        # Merge contributions from unfiltered project summary
+        contrib = d_unfiltered.get("contributions") or {}
+        lr = contrib.get("last_run")
+        if lr:
+            total_commits_synced += int(lr.get("commits_synced") or 0)
+            if lr.get("synced_at") and (not last_synced_at or lr["synced_at"] > last_synced_at):
+                last_synced_at = lr["synced_at"]
+        for a in contrib.get("authors") or []:
+            akey = (str(a.get("author_email") or "").strip().lower()
+                    or str(a.get("author_name") or "").strip().lower()
+                    or str(a.get("author_key") or ""))
+            cur_a = author_agg.get(akey)
+            if cur_a is None:
+                author_agg[akey] = dict(a, author_key=akey)
+            else:
+                cur_a["commits"] += int(a.get("commits") or 0)
+                cur_a["lines_added"] += int(a.get("lines_added") or 0)
+                cur_a["lines_deleted"] += int(a.get("lines_deleted") or 0)
+                cur_a["net_lines"] = cur_a["lines_added"] - cur_a["lines_deleted"]
+                cur_a["chars_added"] += int(a.get("chars_added") or 0)
+                cur_a["chars_deleted"] += int(a.get("chars_deleted") or 0)
+                cur_a["surviving_lines"] = int(cur_a.get("surviving_lines") or 0) + int(a.get("surviving_lines") or 0)
+                cur_a["active_days"] = int(cur_a.get("active_days") or 0) + int(a.get("active_days") or 0)
+                cur_a["files_touched"] = max(int(cur_a.get("files_touched") or 0), int(a.get("files_touched") or 0))
+                if a.get("first_commit") and (not cur_a.get("first_commit") or a["first_commit"] < cur_a["first_commit"]):
+                    cur_a["first_commit"] = a["first_commit"]
+                if a.get("last_commit") and (not cur_a.get("last_commit") or a["last_commit"] > cur_a["last_commit"]):
+                    cur_a["last_commit"] = a["last_commit"]
+        for cf in contrib.get("files") or []:
+            fn = cf["file"]
+            weight = int(cf.get("added") or 0) + int(cf.get("deleted") or 0) or int(cf.get("commits") or 1)
+            cur_cf = cfile_agg.setdefault(fn, {"file": fn, "added": 0, "deleted": 0, "commits": 0})
+            cur_cf["added"] += int(cf.get("added") or 0)
+            cur_cf["deleted"] += int(cf.get("deleted") or 0)
+            cur_cf["commits"] += int(cf.get("commits") or 0)
+            owners_map = cfile_owners.setdefault(fn, {})
+            for o in cf.get("owners") or []:
+                owners_map[o["name"]] = owners_map.get(o["name"], 0.0) + weight * (float(o.get("pct") or 0.0) / 100.0)
+        for rc in contrib.get("recent_commits") or []:
+            rc_copy = dict(rc)
+            rc_copy["message"] = f"[{label}] {rc.get('message') or ''}"
+            recent_commits.append(rc_copy)
+
+    # Finalize sorted lists & recompute contribution shares
+    members_list = sorted(
+        merged_members.values(),
+        key=lambda m: (bool(m.get("is_online")), str(m.get("last_seen") or "")),
+        reverse=True,
+    )
+    online_members = sum(1 for m in members_list if m.get("is_online"))
+    active_tabs = sum(max(1, int(m.get("active_clients") or 0)) for m in members_list if m.get("is_online"))
+    files_list = sorted(files_agg.values(), key=lambda f: int(f.get("count") or 0), reverse=True)[:15]
+    timestamps.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
+    timestamps = timestamps[:8000]
+    events.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+    events = events[: max(1, min(limit, 500))]
+    recent_commits.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+    recent_commits = recent_commits[:80]
+
+    total_line_churn = sum(a["lines_added"] + a["lines_deleted"] for a in author_agg.values())
+    total_char_churn = sum(a["chars_added"] + a["chars_deleted"] for a in author_agg.values())
+    total_commits = sum(a["commits"] for a in author_agg.values())
+    total_surviving = sum(int(a.get("surviving_lines") or 0) for a in author_agg.values())
+    authors_out = []
+    for a in author_agg.values():
+        lc = a["lines_added"] + a["lines_deleted"]
+        cc = a["chars_added"] + a["chars_deleted"]
+        ls = (lc / total_line_churn) if total_line_churn > 0 else 0.0
+        cs = (cc / total_char_churn) if total_char_churn > 0 else ls
+        cms = (a["commits"] / total_commits) if total_commits > 0 else 0.0
+        a["contribution_pct"] = round((0.5 * ls + 0.3 * cs + 0.2 * cms) * 100.0, 1)
+        a["surviving_pct"] = round((a["surviving_lines"] / total_surviving) * 100.0, 1) if total_surviving > 0 else None
+        authors_out.append(a)
+    authors_out.sort(key=lambda x: (x["contribution_pct"], x["lines_added"], x["commits"]), reverse=True)
+
+    cfiles_out = []
+    for fn, tot in sorted(
+        cfile_agg.items(), key=lambda kv: kv[1]["added"] + kv[1]["deleted"] + kv[1]["commits"], reverse=True
+    )[:20]:
+        omap = cfile_owners.get(fn, {})
+        osorted = sorted(omap.items(), key=lambda kv: kv[1], reverse=True)
+        ototal = sum(v for _, v in osorted) or 1.0
+        cfiles_out.append(
+            {
+                **tot,
+                "owners": [{"name": n, "pct": round((v / ototal) * 100.0, 1)} for n, v in osorted[:5]],
+            }
+        )
+
+    labels_joined = " + ".join(lbl for lbl, _ in named_dbs)
+    return {
+        "meta": {
+            "db_path": f"merged ({len(named_dbs)} projects)",
+            "exists": True,
+            "generated_at": utc_now(),
+            "range": range_key,
+            "project_url": None,
+            "merged_projects": [lbl for lbl, _ in named_dbs],
+            "total_events": total_events_all,
+            "first_event_ts": first_ts,
+            "last_event_ts": last_ts,
+            "monitor_state": "connected",
+            "last_lifecycle": None,
+        },
+        "kpis": {
+            "online_members": online_members,
+            "active_tabs": active_tabs,
+            "total_members": len(members_list),
+            "presence_events": presence_events,
+            "cursor_events": cursor_events,
+            "top_file": files_list[0]["file"] if files_list else None,
+        },
+        "members": members_list,
+        "files": files_list,
+        "activity_timestamps": timestamps,
+        "events": events,
+        "contributions": {
+            "authors": authors_out,
+            "files": cfiles_out,
+            "recent_commits": recent_commits,
+            "last_run": {
+                "source": "merged",
+                "synced_at": last_synced_at or utc_now(),
+                "commits_synced": total_commits_synced,
+                "note": f"合并统计：{labels_joined}",
+            } if authors_out else None,
+        },
+    }
+
+
 def project_counts(db, range_key):
     conn = open_db_readonly(db)
     try:
@@ -861,11 +1138,82 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 member = qs.get("member", [""])[0] or None
                 kind = qs.get("kind", ["all"])[0] or "all"
                 search = qs.get("q", [""])[0] or None
+                merge_raw = qs.get("projects", [""])[0].strip()
                 try:
                     limit = int(qs.get("limit", ["150"])[0])
                 except ValueError:
                     limit = 150
                 try:
+                    if merge_raw:
+                        shared_cards = self._shared_project_cards(user, range_key) if (auth and user) else []
+                        all_targets: list[tuple[str, str, Path]] = []
+                        if req_collector is not None:
+                            for pid_k, c in req_collector.items.copy().items():
+                                lbl = c.name or c.detected_name or (c.project[-8:] if c.project else pid_k)
+                                all_targets.append((pid_k, lbl, c.db))
+                        else:
+                            all_targets.append(("main", req_db.stem, req_db))
+                        for sc in shared_cards:
+                            sref = self._parse_shared_key(sc["id"])
+                            if not sref:
+                                continue
+                            owid, okey = sref
+                            ocol = workspaces.collector_for(owid)
+                            sdb = ocol.items[okey].db if (ocol is not None and okey in ocol.items) else workspaces.user_db_path(owid)
+                            all_targets.append((sc["id"], sc.get("name") or sc["id"], sdb))
+
+                        if merge_raw == "all":
+                            selected_ids = [t[0] for t in all_targets]
+                        else:
+                            req_ids = [x.strip() for x in merge_raw.split(",") if x.strip()]
+                            allowed_map = {t[0]: t for t in all_targets}
+                            selected_ids = [x for x in req_ids if x in allowed_map]
+                            if not selected_ids:
+                                return self._send_bytes(
+                                    json.dumps({"error": "未选择有效的可访问项目"}, ensure_ascii=False).encode("utf-8"),
+                                    "application/json; charset=utf-8",
+                                    HTTPStatus.BAD_REQUEST,
+                                )
+                        selected_map = {t[0]: (t[1], t[2]) for t in all_targets}
+                        named_dbs = [selected_map[sid] for sid in selected_ids]
+                        payload = query_merged_dashboard_data(
+                            named_dbs,
+                            range_key=range_key,
+                            member_filter=member,
+                            kind_filter=kind,
+                            search_query=search,
+                            limit=limit,
+                        )
+                        if req_collector:
+                            own_overview = req_collector.public("main")
+                            own_projects = []
+                            for item in own_overview["projects"]:
+                                item["shared"] = False
+                                try:
+                                    item.update(project_counts(req_collector.items[item["id"]].db, range_key))
+                                except sqlite3.Error:
+                                    item.update(activity=None, online=None)
+                                own_projects.append(item)
+                            payload["overview"] = dict(
+                                id="merged",
+                                name=f"合并视图（{len(selected_ids)} 个项目）",
+                                url="",
+                                configured=True,
+                                status=f"已合并 {len(selected_ids)} 个项目",
+                                history="按成员邮箱/姓名自动归并",
+                                paused=False,
+                                syncing=False,
+                                sync={"next_at": None, "log": []},
+                                is_shared=True,
+                                is_merged=True,
+                                merged_ids=selected_ids,
+                                owner_name="",
+                                projects=own_projects + shared_cards,
+                            )
+                        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                        self._send_bytes(data, "application/json; charset=utf-8")
+                        return
+
                     share_meta = None
                     if shared_ref:
                         owid, okey = shared_ref
@@ -971,13 +1319,21 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--export", type=Path, default=None, help="Export standalone HTML snapshot instead of serving")
+    parser.add_argument("--merge-db", type=Path, nargs="+", default=None, help="Merge multiple SQLite DBs when using --export")
     parser.add_argument("--range", default="all", choices=list(RANGE_DELTAS.keys()), help="Time range for --export")
     parser.add_argument("--managed", action="store_true", help="Enable local collector and setup")
     args = parser.parse_args()
 
     html_path = Path(__file__).resolve().parent / "dashboard.html"
     if args.export is not None:
-        export_static_html(args.db, html_path, args.export, args.range)
+        if args.merge_db:
+            template = html_path.read_text(encoding="utf-8")
+            data = query_merged_dashboard_data([(p.stem, p) for p in args.merge_db], range_key=args.range, limit=300)
+            injected = f"<script>window.__STATIC_DASHBOARD_DATA__ = {json.dumps(data, ensure_ascii=False)};</script>"
+            rendered = template.replace("<!--STATIC_DATA_PLACEHOLDER-->", injected, 1)
+            args.export.write_text(rendered, encoding="utf-8")
+        else:
+            export_static_html(args.db, html_path, args.export, args.range)
         print(f"Exported standalone snapshot to {args.export.resolve()}")
         return
 

@@ -52,6 +52,11 @@ class HistorySync:
         # Only a fully completed scan advances the boundary. Legacy CLI/imported
         # revisions may have incomplete diffs, so their presence alone is insufficient.
         boundary = row[0] if row else None
+        boundary_to_v = None
+        if boundary:
+            parts = boundary.rsplit(":", 1)[-1].split("-")
+            if len(parts) == 2 and parts[1].isdigit():
+                boundary_to_v = int(parts[1])
         mode = "增量" if row else "全量"
         self.record(f"开始{mode}同步 · {trigger}")
         head = None
@@ -67,7 +72,7 @@ class HistorySync:
                     raise HistoryError("修订版本号缺失或无效")
                 revision = f"ol:{pid}:{update['fromV']}-{update['toV']}"
                 head = head or revision
-                if revision == boundary:
+                if revision == boundary or (boundary_to_v is not None and int(update["toV"]) <= boundary_to_v):
                     reached = True
                     break
                 todo[revision] = update
