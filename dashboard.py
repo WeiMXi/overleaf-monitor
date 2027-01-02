@@ -613,6 +613,26 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                         json.dumps({"message": "用户信息已更新", "users": users_list}, ensure_ascii=False).encode("utf-8"),
                         "application/json; charset=utf-8",
                     )
+                if action == "update_settings":
+                    val, err = auth.users.set_sync_interval_minutes(data.get("sync_interval_minutes"))
+                    if err:
+                        return self._send_bytes(
+                            json.dumps({"message": err}, ensure_ascii=False).encode("utf-8"),
+                            "application/json; charset=utf-8",
+                            HTTPStatus.BAD_REQUEST,
+                        )
+                    if workspaces is not None:
+                        workspaces.reschedule_all_syncs()
+                    return self._send_bytes(
+                        json.dumps(
+                            {
+                                "message": f"历史同步间隔已更新为每 {val} 分钟（已即时生效）",
+                                "settings": {"sync_interval_minutes": val},
+                            },
+                            ensure_ascii=False,
+                        ).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                    )
                 if action == "delete":
                     ok, msg = auth.users.delete_user(target_sub, actor_sub=user["sub"])
                     users_list = auth.users.list_all()
@@ -769,7 +789,14 @@ def make_handler(db_path: Path, html_path: Path, collector=None, scheduler=None,
                 for u in users_list:
                     u["project_count"] = workspaces.project_count(u["workspace_id"]) if workspaces else 0
                 return self._send_bytes(
-                    json.dumps({"current_sub": user["sub"], "users": users_list}, ensure_ascii=False).encode("utf-8"),
+                    json.dumps(
+                        {
+                            "current_sub": user["sub"],
+                            "users": users_list,
+                            "settings": {"sync_interval_minutes": auth.users.get_sync_interval_minutes()},
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
                     "application/json; charset=utf-8",
                 )
 
@@ -958,7 +985,15 @@ def main() -> None:
 
     kc_cfg = KeycloakConfig.from_env()
     auth = KeycloakAuth(kc_cfg, args.db.parent) if kc_cfg.enabled else None
-    workspaces = UserWorkspaces(args.db.parent, managed=args.managed) if auth else None
+    workspaces = (
+        UserWorkspaces(
+            args.db.parent,
+            managed=args.managed,
+            sync_interval_getter=auth.users.get_sync_interval_minutes,
+        )
+        if auth
+        else None
+    )
 
     collector = None
     scheduler = None

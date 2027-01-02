@@ -86,9 +86,18 @@ async def verify(config):
             await browser.close()
 
 
+def default_sync_interval_minutes() -> int:
+    try:
+        val = int(os.environ.get("HISTORY_SYNC_INTERVAL_MINUTES", "30"))
+    except ValueError:
+        val = 30
+    return max(1, min(1440, val))
+
+
 class Collector:
-    def __init__(self, db, loop):
+    def __init__(self, db, loop, sync_interval_getter=None):
         self.db = db
+        self.sync_interval_getter = sync_interval_getter
         self.metadata = db.parent / "project.json"
         self.name = ""
         self.detected_name = ""
@@ -208,6 +217,21 @@ class Collector:
                 self.status = "采集异常，30 秒后重试"
             await asyncio.sleep(30)
 
+    def sync_interval_minutes(self) -> int:
+        if self.sync_interval_getter is not None:
+            try:
+                return max(1, min(1440, int(self.sync_interval_getter())))
+            except Exception:
+                pass
+        return default_sync_interval_minutes()
+
+    async def apply_sync_interval(self) -> None:
+        interval_min = self.sync_interval_minutes()
+        if self.history_finished is not None and not self.history_busy and not self.history_paused:
+            self.history_due = self.history_finished + interval_min * 60
+        if self.history.startswith("已同步 · 每 "):
+            self.history = f"已同步 · 每 {interval_min} 分钟更新"
+
     def _progress(self, message):
         self.history = message
 
@@ -252,8 +276,9 @@ class Collector:
             self.history_busy = True
             try:
                 await self.sync.sync(page, self.project, self.trigger, self._progress)
-                self.history = "已同步 · 每 30 分钟更新"
-                delay = 1800
+                interval_min = self.sync_interval_minutes()
+                self.history = f"已同步 · 每 {interval_min} 分钟更新"
+                delay = interval_min * 60
                 self.trigger = "定时"
             except asyncio.CancelledError:
                 self.sync.record("同步中断 · 下次同步将复用已完成的批次")
@@ -272,16 +297,25 @@ class Collector:
 class Projects:
     """Keep the original database in place. Extra projects each get their own directory."""
 
-    def __init__(self, db):
+    def __init__(self, db, sync_interval_getter=None):
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.lock = threading.Lock()
+        self.sync_interval_getter = sync_interval_getter
         self.root = db.parent / "projects"
-        self.items = {"main": Collector(db, self.loop)}
+        self.items = {"main": Collector(db, self.loop, sync_interval_getter=sync_interval_getter)}
         for meta in sorted(self.root.glob("*/project.json")):
             key = meta.parent.name
             if re.fullmatch("[a-f0-9]{24}", key):
-                self.items[key] = Collector(meta.parent / "overleaf_presence.db", self.loop)
+                self.items[key] = Collector(
+                    meta.parent / "overleaf_presence.db",
+                    self.loop,
+                    sync_interval_getter=sync_interval_getter,
+                )
+
+    def reschedule_syncs(self):
+        for c in list(self.items.values()):
+            asyncio.run_coroutine_threadsafe(c.apply_sync_interval(), self.loop)
 
     def public(self, key):
         items = self.items.copy()
@@ -338,7 +372,11 @@ class Projects:
             if action == "test":
                 return 200, "连接成功，可以启动监控", key
             if not current:
-                current = Collector(self.root / key / "overleaf_presence.db", self.loop)
+                current = Collector(
+                    self.root / key / "overleaf_presence.db",
+                    self.loop,
+                    sync_interval_getter=self.sync_interval_getter,
+                )
             current.save(config, name)
             self.items[key] = current
             return 200, "已启动", key

@@ -40,6 +40,16 @@ output.err{color:#fb7185}
     <a href="/auth/logout">退出登录</a>
   </div>
   <article>
+    <h1>全局同步设置</h1>
+    <div class="sub">调整所有托管项目的 Overleaf 历史记录自动同步间隔（1–1440 分钟），保存后立即对运行中的采集任务生效。</div>
+    <form id="settings-form" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap" autocomplete="off">
+      <label for="sync-interval" style="font-weight:600">历史同步间隔（分钟）</label>
+      <input id="sync-interval" type="number" min="1" max="1440" value="30" style="width:110px;text-align:center" required>
+      <button type="submit" style="background:#59e1be;color:#072622;border-color:#59e1be">保存同步间隔</button>
+      <span id="settings-msg" style="font-size:13px;color:#65e2c2"></span>
+    </form>
+  </article>
+  <article>
     <h1>多用户管理（Keycloak OIDC）</h1>
     <div class="sub">每位登录用户拥有完全隔离的 Overleaf 项目列表、SQLite 数据库与定时汇报配置。管理员可在此调整用户角色、项目配额或禁用账号。</div>
     <div class="table-wrap">
@@ -147,6 +157,27 @@ function render(users) {
   });
 }
 
+$('#settings-form').onsubmit = async e => {
+  e.preventDefault();
+  const msg = $('#settings-msg');
+  msg.style.color = '#94a3b8';
+  msg.textContent = '正在保存…';
+  try {
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: 'update_settings', sync_interval_minutes: Number($('#sync-interval').value || 30)}),
+    });
+    const data = await res.json();
+    msg.style.color = res.ok ? '#65e2c2' : '#fb7185';
+    msg.textContent = data.message || (res.ok ? '已保存' : '保存失败');
+    if (res.ok && data.settings) $('#sync-interval').value = data.settings.sync_interval_minutes;
+  } catch (err) {
+    msg.style.color = '#fb7185';
+    msg.textContent = '请求失败：' + err.message;
+  }
+};
+
 async function load() {
   try {
     const res = await fetch('/api/admin/users', {cache: 'no-store'});
@@ -157,6 +188,9 @@ async function load() {
       return;
     }
     currentSub = data.current_sub || '';
+    if (data.settings && data.settings.sync_interval_minutes) {
+      $('#sync-interval').value = data.settings.sync_interval_minutes;
+    }
     render(data.users || []);
   } catch (err) {
     out.className = 'err';

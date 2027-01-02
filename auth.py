@@ -163,6 +163,11 @@ class UserStore:
                     PRIMARY KEY (owner_sub, project_key, viewer_sub)
                 );
                 CREATE INDEX IF NOT EXISTS idx_shares_viewer ON project_shares(viewer_sub);
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             conn.commit()
@@ -390,6 +395,43 @@ class UserStore:
             if item["owner_workspace_id"] == owner_workspace_id and item["project_key"] == project_key:
                 return item
         return None
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self.lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        now = utc_now()
+        with self.lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, str(value), now),
+            )
+            conn.commit()
+
+    def get_sync_interval_minutes(self, default: int = 30) -> int:
+        raw = self.get_setting("sync_interval_minutes")
+        if raw is None:
+            raw = os.environ.get("HISTORY_SYNC_INTERVAL_MINUTES", str(default))
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            val = default
+        return max(1, min(1440, val))
+
+    def set_sync_interval_minutes(self, minutes: Any) -> tuple[int | None, str | None]:
+        try:
+            val = int(minutes)
+        except (TypeError, ValueError):
+            return None, "同步间隔必须为整数（分钟）"
+        if not 1 <= val <= 1440:
+            return None, "同步间隔需在 1 到 1440 分钟（24 小时）之间"
+        self.set_setting("sync_interval_minutes", str(val))
+        return val, None
 
     @staticmethod
     def _normalize_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -650,9 +692,15 @@ class KeycloakAuth:
 class UserWorkspaces:
     """Lazy-initialized isolated collector + notification scheduler per authenticated user."""
 
-    def __init__(self, base_data_dir: Path, managed: bool) -> None:
+    def __init__(
+        self,
+        base_data_dir: Path,
+        managed: bool,
+        sync_interval_getter: Callable[[], int] | None = None,
+    ) -> None:
         self.base_data_dir = base_data_dir
         self.managed = managed
+        self.sync_interval_getter = sync_interval_getter
         self.users_root = base_data_dir / "users"
         self.users_root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
@@ -671,9 +719,17 @@ class UserWorkspaces:
             col = self._collectors.get(workspace_id)
             if col is None:
                 from collector import Projects
-                col = Projects(self.user_db_path(workspace_id))
+                col = Projects(self.user_db_path(workspace_id), sync_interval_getter=self.sync_interval_getter)
                 self._collectors[workspace_id] = col
             return col
+
+    def reschedule_all_syncs(self) -> None:
+        with self.lock:
+            for col in self._collectors.values():
+                try:
+                    col.reschedule_syncs()
+                except Exception:
+                    pass
 
     def scheduler_for(self, workspace_id: str) -> Any:
         with self.lock:

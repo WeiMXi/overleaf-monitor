@@ -263,6 +263,40 @@ def main() -> None:
             # Admin (Alice) lists users and disables Bob
             _, admin_data = get_json("/api/admin/users", alice_cookie)
             assert len(admin_data["users"]) == 2
+            assert admin_data["settings"]["sync_interval_minutes"] == 30
+
+            # Admin updates global history sync interval to 12 minutes
+            set_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/admin/users",
+                data=json.dumps({"action": "update_settings", "sync_interval_minutes": 12}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": alice_cookie,
+                    "Origin": f"http://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(set_req, timeout=5) as r:
+                s_body = json.loads(r.read().decode("utf-8"))
+                assert s_body["settings"]["sync_interval_minutes"] == 12
+            assert auth.users.get_sync_interval_minutes() == 12
+
+            # Invalid sync interval rejected (400)
+            try:
+                bad_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/admin/users",
+                    data=json.dumps({"action": "update_settings", "sync_interval_minutes": 0}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cookie": alice_cookie,
+                        "Origin": f"http://127.0.0.1:{port}",
+                    },
+                    method="POST",
+                )
+                urllib.request.urlopen(bad_req, timeout=5)
+                raise AssertionError("Expected 400 for invalid sync interval")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/admin/users",
                 data=json.dumps({"action": "update", "sub": "sub-bob-002", "enabled": False}).encode("utf-8"),
